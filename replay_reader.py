@@ -53,20 +53,29 @@ def get_num_turns(log_rows):
             return int(log_i.split('|', 2)[2])
     return 0
 
-
 def get_first_last_timestamps(log_rows):
-    '''Primo e ultimo unix timestamp trovato nelle righe |t:|N del log Showdown
-    (righe intervallate tra i messaggi chat, non una per messaggio). Il primo
-    segna l'inizio della battaglia, l'ultimo la fine. Torna (None, None) se il
-    log non ha nessuna riga |t:|.'''
-    first = last = None
-    for log_i in log_rows:
-        if log_i.startswith('|t:|'):
-            timestamp = int(log_i.split('|', 2)[2])
-            if first is None:
-                first = timestamp
-            last = timestamp
-    return first, last
+    rows = [row.rstrip("\r\n") for row in log_rows]
+    timestamps = []
+    turn_one_index = None
+    winner_index = None
+
+    for index, row in enumerate(rows):
+        if row.startswith("|t:|"):
+            timestamps.append((index, int(row.split("|", 2)[2])))
+        elif row == "|turn|1" and turn_one_index is None:
+            turn_one_index = index
+        elif row.startswith("|win|") and winner_index is None:
+            winner_index = index
+
+    def closest_timestamp(event_index):
+        if event_index is None or not timestamps:
+            return None
+        return min(
+            timestamps,
+            key=lambda item: (abs(item[0] - event_index), item[0] > event_index),
+        )[1]
+
+    return closest_timestamp(turn_one_index), closest_timestamp(winner_index)
 
 
 def elab_sd_replay(link_replay):
