@@ -1625,28 +1625,38 @@ def getTopMostWinconedByPlayer(conn, player, limit=10):
     return cur.fetchall()
 
 
+# Animali con più di questo numero di frigo di assenza dall'intero storico non vengono mostrati
+DESAPARECIDOS_MAX_GLOBAL_SINCE = 500
+
+
 def getMonsMissingTheLongest(conn, limit=10, player=None):
     '''Animali che non spawnano da più tempo. Se `player` è dato, considera solo
     le frigo giocate da quel giocatore (come partecipante, player1..player4) e
     conta quante di quelle frigo sono state giocate dopo l'ultimo spawn.'''
     cur = conn.cursor()
+    # Esclusi gli animali assenti da troppo tempo in generale (vedi DESAPARECIDOS_MAX_GLOBAL_SINCE)
+    global_filter = '''spawn in (select spawn from spawns group by spawn
+            having (select max(progr) from frigos) - max(frigo) <= :max_global)'''
     if player is None:
         query = '''select spawn, (select max(progr) from frigos) - max(frigo) as since
             from spawns
+            where {}
             group by spawn
             order by since desc
-            limit ?'''
-        params = (limit,)
+            limit :limit'''.format(global_filter)
     else:
         query = '''select spawn, (select count(*) from frigos
                 where (player1=:p or player2=:p or player3=:p or player4=:p) and progr > max(frigo)) as since
             from spawns
             where frigo in (select progr from frigos
                 where player1=:p or player2=:p or player3=:p or player4=:p)
+                and {}
             group by spawn
             order by since desc
-            limit :limit'''
-        params = {'p': player, 'limit': limit}
+            limit :limit'''.format(global_filter)
+    params = {'max_global': DESAPARECIDOS_MAX_GLOBAL_SINCE, 'limit': limit}
+    if player is not None:
+        params['p'] = player
 
     mons = []
     since = []
