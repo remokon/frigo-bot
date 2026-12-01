@@ -1625,17 +1625,32 @@ def getTopMostWinconedByPlayer(conn, player, limit=10):
     return cur.fetchall()
 
 
-def getMonsMissingTheLongest(conn, limit=10):
-    query = '''select spawn, (select max(progr) from frigos) - max(frigo) as since
-        from spawns
-        group by spawn
-        order by since desc
-        limit ?'''
+def getMonsMissingTheLongest(conn, limit=10, player=None):
+    '''Animali che non spawnano da più tempo. Se `player` è dato, considera solo
+    le frigo giocate da quel giocatore (come partecipante, player1..player4) e
+    conta quante di quelle frigo sono state giocate dopo l'ultimo spawn.'''
+    cur = conn.cursor()
+    if player is None:
+        query = '''select spawn, (select max(progr) from frigos) - max(frigo) as since
+            from spawns
+            group by spawn
+            order by since desc
+            limit ?'''
+        params = (limit,)
+    else:
+        query = '''select spawn, (select count(*) from frigos
+                where (player1=:p or player2=:p or player3=:p or player4=:p) and progr > max(frigo)) as since
+            from spawns
+            where frigo in (select progr from frigos
+                where player1=:p or player2=:p or player3=:p or player4=:p)
+            group by spawn
+            order by since desc
+            limit :limit'''
+        params = {'p': player, 'limit': limit}
 
     mons = []
     since = []
-    cur = conn.cursor()
-    cur.execute(query, (limit,))
+    cur.execute(query, params)
     result = cur.fetchall()
     for r in result:
         mons.append(r[0])

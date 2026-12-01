@@ -2249,12 +2249,28 @@ def form(db_path, selector=None, window=30):
     return message
 
 
-def desaparecidos(db_path, limit=10):
+def desaparecidos(db_path, limit=10, player=None):
     c = db.openDbConn(db_path)
-    mons, since = db.getMonsMissingTheLongest(c, limit)
+    selected_player = None
+    if player:
+        players = db.getAllPlayers(c)
+        top_similar = None
+        top_similarity = 0
+        for known_player in players:
+            ratio = difflib.SequenceMatcher(a=player.lower(), b=known_player.lower()).ratio()
+            if ratio > 0.7 and ratio > top_similarity:
+                top_similar = known_player
+                top_similarity = ratio
+        if not top_similar:
+            db.closeDbConn(c)
+            return 'non conosco questo {}'.format(html.escape(player))
+        selected_player = top_similar
+    mons, since = db.getMonsMissingTheLongest(c, limit, selected_player)
     db.closeDbConn(c)
 
     message = 'Animali scomparsi da più tempo\n'
+    if selected_player:
+        message += '<b>{}</b>\n'.format(html.escape(selected_player))
 
     rank_width = len(str(len(mons)))
     name_width = max((len(m) for m in mons), default=0)

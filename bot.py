@@ -706,7 +706,7 @@ COMMAND_SECTIONS = [
         ("sini [giocatore]", "vittorie con Pokémon shiny; per giocatore mostra spawn, wincon e vittorie shiny"),
         ("wincons", "animali più winconati"),
         ("cessi", "animali da sverginare"),
-        ("desaparecidos", "animali che non spawnano da più tempo"),
+        ("desaparecidos [giocatore]", "animali che non spawnano da più tempo; con un giocatore considera solo le sue frigo"),
         ("unicums", "classifica vittorie con animali unici"),
         ("ladrismo", "classifica unicum rubati ad altri giocatori"),
         ("ladrone &lt;nome&gt;", "lista dei giocatori derubati e dei Pokémon rubati"),
@@ -843,8 +843,9 @@ async def animali2_command(update: Update, context: ContextTypes.DEFAULT_TYPE, p
 
 
 async def desaparecidos_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
+    player = ' '.join(context.args) if context.args else None
     await update.message.reply_text(
-        worker.desaparecidos(path), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
+        worker.desaparecidos(path, player=player), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
     )
     return
 
