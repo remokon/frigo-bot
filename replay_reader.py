@@ -82,6 +82,41 @@ def elab_sd_replay(link_replay):
     response = requests.get(link_replay + ".json", timeout=REPLAY_TIMEOUT_SECONDS)
     response.raise_for_status()
     data = response.json()
+    return parse_replay_log(data['log'])
+
+
+REPLAY_HTML_LOG_RE = re.compile(
+    r'<script[^>]*class="battle-log-data"[^>]*>(.*?)</script>', re.DOTALL)
+REPLAY_HTML_ID_RE = re.compile(
+    r'<input[^>]*name="replayid"[^>]*value="([^"]+)"')
+REPLAY_BASE_URL = 'https://replay.pokemonshowdown.com/'
+
+
+def read_replay_html(html_text):
+    '''Estrae dal sorgente di un replay salvato come .html (pagina Showdown
+    "Save replay") il log di battaglia e il link del replay.
+    Torna (link_replay, log_text). link_replay e' None se l'id non e' presente.'''
+    log_match = REPLAY_HTML_LOG_RE.search(html_text)
+    if not log_match:
+        raise ValueError('Log di battaglia (battle-log-data) non trovato nell\'HTML')
+    id_match = REPLAY_HTML_ID_RE.search(html_text)
+    link = REPLAY_BASE_URL + id_match.group(1) if id_match else None
+    return link, log_match.group(1)
+
+
+def elab_sd_replay_html(html_text):
+    '''Come elab_sd_replay, ma partendo dal sorgente HTML di un replay salvato.
+    Torna (link_replay, parsed) dove parsed e' la tupla di parse_replay_log.'''
+    link, log_text = read_replay_html(html_text)
+    return link, parse_replay_log(log_text)
+
+
+def parse_replay_log(log_text):
+    players = {'p1': {'collo': None, 'animali': {}, 'ultimo_in_campo': None},
+               'p2': {'collo': None, 'animali': {}, 'ultimo_in_campo': None},
+               'p3': {'collo': None, 'animali': {}, 'ultimo_in_campo': None},
+               'p4': {'collo': None, 'animali': {}, 'ultimo_in_campo': None}
+               }
 
     players = {'p1': {'collo': None, 'animali': {}, 'ultimo_in_campo': None},
                'p2': {'collo': None, 'animali': {}, 'ultimo_in_campo': None},
@@ -89,7 +124,7 @@ def elab_sd_replay(link_replay):
                'p4': {'collo': None, 'animali': {}, 'ultimo_in_campo': None}
                }
 
-    log_rows = data['log'].split('\n')
+    log_rows = log_text.split('\n')
     winner = None
     winner_id = None
     for log_i in log_rows:

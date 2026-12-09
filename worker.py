@@ -64,7 +64,7 @@ def _durationOutlierMessage(duration_seconds, num_turns, past_durations):
     return None
 
 
-def insertResult(db_path, sd_link):
+def insertResult(db_path, sd_link, parsed=None):
     # check on link name
     if 'replay' not in sd_link:
         return None, None
@@ -76,7 +76,11 @@ def insertResult(db_path, sd_link):
         c.close()
         return "Replay già caricato", None
 
-    players, winner, poke_winner, num_turns, start_time, end_time = replay_reader.elab_sd_replay(sd_link)
+    # parsed: risultato già pronto di replay_reader.parse_replay_log (es. da HTML),
+    # altrimenti il replay viene scaricato dal link
+    if parsed is None:
+        parsed = replay_reader.elab_sd_replay(sd_link)
+    players, winner, poke_winner, num_turns, start_time, end_time = parsed
     duration_seconds = end_time - start_time if start_time is not None and end_time is not None else None
     duration = _formatDuration(duration_seconds) if duration_seconds is not None else None
     past_durations = db.getAllDurationsSeconds(c)

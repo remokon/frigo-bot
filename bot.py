@@ -18,6 +18,7 @@ import re
 import time
 
 import db
+import replay_reader
 import worker
 
 load_dotenv()
@@ -59,7 +60,36 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE, pat
     if user.username and user.username.lower() == TROLL_USERNAME:
         _troll_last_replay[user.id] = time.time()
 
-    message, leader_alert, pokemon_recap, quadriello_alert = worker.insertResult(path, update.message.text)
+    result = worker.insertResult(path, update.message.text)
+    await _reply_insert_result(update, result)
+
+
+async def handle_replay_html(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
+    # replay salvato come .html (pagina "Save replay"): il log e' nel file, quindi
+    # niente download dal link; stessa elaborazione di replay_reader/worker usata
+    # dallo script insert_replay_html.py
+    user = update.message.from_user
+    if user.username and user.username.lower() == TROLL_USERNAME:
+        _troll_last_replay[user.id] = time.time()
+
+    tg_file = await update.message.document.get_file()
+    raw = bytes(await tg_file.download_as_bytearray())
+    try:
+        link, log_text = replay_reader.read_replay_html(raw.decode('utf-8', errors='replace'))
+    except ValueError as e:
+        await update.message.reply_text('Non riesco a leggere questo replay: {}'.format(e))
+        return
+    if not link:
+        await update.message.reply_text('Id del replay non trovato nell\'HTML')
+        return
+
+    parsed = replay_reader.parse_replay_log(log_text)
+    result = worker.insertResult(path, link, parsed=parsed)
+    await _reply_insert_result(update, result)
+
+
+async def _reply_insert_result(update: Update, result):
+    message, leader_alert, pokemon_recap, quadriello_alert = result
     if message:
         await update.message.reply_text(
             message, parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
@@ -945,6 +975,9 @@ def start_bot(token, db_path):
 
     m = MessageHandler(filters.Regex("(?=.*replay)(?=.*pokemonshowdown)(?=.*freeforallrandombattle)"),
                        partial(handle_message, path=db_path))
+    m_replay_html = MessageHandler(
+        filters.Document.MimeType("text/html") | filters.Document.FileExtension("html"),
+        partial(handle_replay_html, path=db_path))
     m_new_season = MessageHandler(filters.TEXT & ~filters.COMMAND,
                                    partial(new_season_name_message, path=db_path))
     m_f = MessageHandler(
@@ -1025,6 +1058,7 @@ def start_bot(token, db_path):
     application.add_handler(MessageHandler(filters.COMMAND, troll_guard), group=-1)
 
     application.add_handler(m)
+    application.add_handler(m_replay_html)
     application.add_handler(m_f)
     application.add_handler(m_new_season)
     application.add_handler(c_week)
