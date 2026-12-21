@@ -7,8 +7,8 @@ import numpy as np
 import graph
 import db
 import joks
-import logics
 import replay_reader
+import logics
 
 MAX_RANKING_NAME_WIDTH = 10
 
@@ -124,6 +124,10 @@ def insertResult(db_path, sd_link, parsed=None):
     for player_data in players.values():
         if 'move_stats' in player_data:
             db.insertMoveStats(c, progr, player_data['id'], player_data['move_stats'])
+        if 'event_stats' in player_data:
+            seat_names = {pid: pd['id'] for pid, pd in players.items()}
+            db.insertEventStats(c, progr, player_data['id'],
+                                replay_reader.resolve_target_keys(player_data['event_stats'], seat_names))
     c.commit()
 
     message = "Inserita Frigo Nr <code>{}</code>\n\nPartecipanti:".format(progr)

@@ -950,20 +950,36 @@ async def chinotto_command(update: Update, context: ContextTypes.DEFAULT_TYPE, p
 
 
 async def wrapped_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
-    import wrapped
-    out = os.path.join(os.path.dirname(os.path.abspath(path)), 'wrapped.html')
-    wait = await update.message.reply_text("Sto impacchettando il Frigo Wrapped, un attimo...")
+    import json
+    if update.effective_chat.type != ChatType.PRIVATE:
+        await update.message.reply_text("E fallo in privato col bot, animale")
+        return
+    user = update.effective_user
+    base = os.path.dirname(os.path.abspath(path))
+    conn = db.openDbConn(path)
     try:
-        year = datetime.now().year
-        await asyncio.to_thread(wrapped.generate, path, year, out)
-        with open(out, 'rb') as f:
-            await update.message.reply_document(
-                f, filename='frigo_wrapped_{}.html'.format(year),
-                caption="Frigo Wrapped {}! Aprilo dal telefono e inserisci la tua password (chiedila a un admin).".format(year))
-    except Exception as e:
-        await update.message.reply_text("Wrapped fallito: {}".format(e))
+        handles = db.getTgHandles(conn)
     finally:
-        await wait.delete()
+        conn.close()
+    uname = (user.username or '').lower()
+    player = next((p for p, h in handles.items() if uname and h and h.lstrip('@').lower() == uname), None)
+    if player is None:
+        await update.message.reply_text("Non ti riconosco, chi sei? Chiedi a un admin di registrare il tuo tag Telegram.")
+        return
+    try:
+        with open(os.path.join(base, 'wrapped_passwords.json')) as f:
+            password = json.load(f)['passwords'][player]
+    except Exception:
+        await update.message.reply_text("Non ho una password per te, chiedi a un admin.")
+        return
+    html_path = os.path.join(base, 'wrapped.html')
+    if not os.path.exists(html_path):
+        await update.message.reply_text("Il wrapped non è ancora pronto.")
+        return
+    with open(html_path, 'rb') as f:
+        await update.message.reply_document(f, filename='frigo_wrapped.html')
+    await update.message.reply_text(
+        "Questa è la tua password: {}. Apri il file e inseriscila per sbloccare il tuo wrapped.".format(password))
 
 
 async def winstreaks_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):

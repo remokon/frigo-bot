@@ -14,6 +14,33 @@ def openDbConn(dbpath):
     return conn
 
 
+def syncTgHandles(conn, csv_path):
+    '''Allinea colli.tg_tag al csv (player,tg_handle): ogni frigante ha un solo
+    handle, quello del file. Handle vuoti o "@" => NULL. I frigan(t)i assenti
+    dal csv (es. bot) non vengono toccati. Ritorna {player: handle|None}.'''
+    import csv
+    out = {}
+    with open(csv_path, newline='', encoding='utf-8') as f:
+        for row in csv.DictReader(f):
+            p = (row.get('player') or '').strip()
+            h = (row.get('tg_handle') or '').strip()
+            if not p:
+                continue
+            if h and not h.startswith('@'):
+                h = '@' + h
+            out[p] = h if len(h) > 1 else None
+    for p, h in out.items():
+        conn.execute("update colli set tg_tag=? where frigante=?", (h, p))
+    conn.commit()
+    return out
+
+
+def getTgHandles(conn):
+    '''{frigante: tg_tag} (un solo handle per frigante, quelli NULL esclusi).'''
+    return {r[0]: r[1] for r in conn.execute(
+        "select frigante, max(tg_tag) from colli where tg_tag is not null group by frigante")}
+
+
 def ensureFrigosSchema(conn):
     '''Aggiunge (se assenti) le colonne turns/start_time/end_time/duration a
     frigos, cosi' non serve una migrazione separata su ogni frigo.db esistente.
@@ -76,6 +103,14 @@ def ensureStatsCacheSchema(conn):
         gunk_miss INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (frigo, player)
     )''')
+    conn.execute('''CREATE TABLE IF NOT EXISTS player_event_stats (
+        frigo INTEGER NOT NULL,
+        player TEXT NOT NULL,
+        key TEXT NOT NULL,
+        n INTEGER NOT NULL DEFAULT 0,
+        opp INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (frigo, player, key)
+    )''')
 
 
 MOVE_STAT_COLS = ('moves', 'protect', 'recovery', 'dmg_hits', 'crits', 'gunk_uses', 'gunk_miss')
@@ -88,6 +123,35 @@ def insertMoveStats(conn, frigo, player, ms):
         'INSERT OR REPLACE INTO player_move_stats (frigo, player, {}) VALUES (?, ?, {})'.format(
             ', '.join(MOVE_STAT_COLS), ', '.join('?' * len(MOVE_STAT_COLS))),
         (frigo, player) + tuple(ms[k] for k in MOVE_STAT_COLS))
+
+
+def insertEventStats(conn, frigo, player, events):
+    '''Salva (o sostituisce) le statistiche evento di un giocatore in una frigo.
+    events: {chiave: [n, opp]} da replay_reader.parse_event_stats
+    (con le chiavi target_pX gia' risolte da resolve_target_keys).'''
+    conn.execute('DELETE FROM player_event_stats WHERE frigo=? AND player=?', (frigo, player))
+    conn.executemany(
+        'INSERT INTO player_event_stats (frigo, player, key, n, opp) VALUES (?, ?, ?, ?, ?)',
+        [(frigo, player, k, v[0], v[1]) for k, v in events.items()])
+
+
+def getEventStatsByPlayer(conn, from_frigo=None, to_frigo=None):
+    '''Somma per giocatore ed evento. Torna {player: {key: [n, opp]}} piu'
+    la chiave speciale 'games' (numero di frigo) dentro ogni giocatore.'''
+    where, params = [], []
+    if from_frigo is not None:
+        where.append('frigo >= ?'); params.append(from_frigo)
+    if to_frigo is not None:
+        where.append('frigo <= ?'); params.append(to_frigo)
+    w = ('WHERE ' + ' AND '.join(where)) if where else ''
+    out = {}
+    for player, key, n, opp in conn.execute(
+            'SELECT player, key, SUM(n), SUM(opp) FROM player_event_stats {} GROUP BY player, key'.format(w), params):
+        out.setdefault(player, {})[key] = [n, opp]
+    for player, g in conn.execute(
+            'SELECT player, COUNT(DISTINCT frigo) FROM player_event_stats {} GROUP BY player'.format(w), params):
+        out[player]['games'] = g
+    return out
 
 
 def getMoveStatsByPlayer(conn, from_frigo=None, to_frigo=None):

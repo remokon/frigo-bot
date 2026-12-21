@@ -9,4 +9,6 @@ frigo.db-wal
 frigo.db-shm
 frigo.db.bak*
 backfill_*
-*.png
+*.pngwrapped_passwords.json
+wrapped.html
+resources/tg_pics/
