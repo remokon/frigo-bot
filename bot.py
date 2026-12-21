@@ -11,7 +11,9 @@ from telegram.ext import (
 )
 from dotenv import load_dotenv
 from functools import partial
+import asyncio
 import csv
+from datetime import datetime
 import html
 import os
 import re
@@ -753,6 +755,7 @@ COMMAND_SECTIONS = [
         ("secchezza &lt;nome&gt;", "da quante frigo non vince"),
         ("svergiconverters", "classifica conversione cessi winconati"),
         ("svergitryers", "classifica tentativi su cessi spawnati"),
+        ("wrapped", "Frigo Wrapped dell'anno (file html, serve la tua password)"),
         ("chinotto", "classifica «fuori dal coro» (minimo 2% delle frigo giocate)"),
     ]),
     ("🧊 Altro", [
@@ -946,6 +949,23 @@ async def chinotto_command(update: Update, context: ContextTypes.DEFAULT_TYPE, p
     return
 
 
+async def wrapped_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
+    import wrapped
+    out = os.path.join(os.path.dirname(os.path.abspath(path)), 'wrapped.html')
+    wait = await update.message.reply_text("Sto impacchettando il Frigo Wrapped, un attimo...")
+    try:
+        year = datetime.now().year
+        await asyncio.to_thread(wrapped.generate, path, year, out)
+        with open(out, 'rb') as f:
+            await update.message.reply_document(
+                f, filename='frigo_wrapped_{}.html'.format(year),
+                caption="Frigo Wrapped {}! Aprilo dal telefono e inserisci la tua password (chiedila a un admin).".format(year))
+    except Exception as e:
+        await update.message.reply_text("Wrapped fallito: {}".format(e))
+    finally:
+        await wait.delete()
+
+
 async def winstreaks_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
     command = update.message.text
     cmds = command.split(' ')
@@ -1050,6 +1070,7 @@ def start_bot(token, db_path):
     c_svergiconverters = CommandHandler("svergiconverters", partial(svergiconverters_command, path=db_path))
     c_svergitryers = CommandHandler("svergitryers", partial(svergitryers_command, path=db_path))
     c_chinotto = CommandHandler("chinotto", partial(chinotto_command, path=db_path))
+    c_wrapped = CommandHandler("wrapped", partial(wrapped_command, path=db_path))
     c_forma = CommandHandler("forma", partial(forma_command, path=db_path))
     c_winstreaks = CommandHandler("winstreaks", partial(winstreaks_command, path=db_path))
     c_losestreaks = CommandHandler("losestreaks", partial(losestreaks_command, path=db_path))
@@ -1109,6 +1130,7 @@ def start_bot(token, db_path):
     application.add_handler(c_svergiconverters)
     application.add_handler(c_svergitryers)
     application.add_handler(c_chinotto)
+    application.add_handler(c_wrapped)
     application.add_handler(c_forma)
     application.add_handler(c_winstreaks)
     application.add_handler(c_losestreaks)

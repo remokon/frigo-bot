@@ -64,6 +64,49 @@ def ensureStatsCacheSchema(conn):
         wins INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (player, week)
     )''')
+    conn.execute('''CREATE TABLE IF NOT EXISTS player_move_stats (
+        frigo INTEGER NOT NULL,
+        player TEXT NOT NULL,
+        moves INTEGER NOT NULL DEFAULT 0,
+        protect INTEGER NOT NULL DEFAULT 0,
+        recovery INTEGER NOT NULL DEFAULT 0,
+        dmg_hits INTEGER NOT NULL DEFAULT 0,
+        crits INTEGER NOT NULL DEFAULT 0,
+        gunk_uses INTEGER NOT NULL DEFAULT 0,
+        gunk_miss INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (frigo, player)
+    )''')
+
+
+MOVE_STAT_COLS = ('moves', 'protect', 'recovery', 'dmg_hits', 'crits', 'gunk_uses', 'gunk_miss')
+
+
+def insertMoveStats(conn, frigo, player, ms):
+    '''Salva (o sostituisce) le statistiche mosse di un giocatore in una frigo.
+    ms e' il dict di replay_reader.parse_move_stats per quel seat.'''
+    conn.execute(
+        'INSERT OR REPLACE INTO player_move_stats (frigo, player, {}) VALUES (?, ?, {})'.format(
+            ', '.join(MOVE_STAT_COLS), ', '.join('?' * len(MOVE_STAT_COLS))),
+        (frigo, player) + tuple(ms[k] for k in MOVE_STAT_COLS))
+
+
+def getMoveStatsByPlayer(conn, from_frigo=None, to_frigo=None):
+    '''Somma per giocatore dei contatori mosse, opzionalmente su un range di frigo.
+    Torna {player: {col: totale, 'games': n frigo}}.'''
+    where, params = [], []
+    if from_frigo is not None:
+        where.append('frigo >= ?'); params.append(from_frigo)
+    if to_frigo is not None:
+        where.append('frigo <= ?'); params.append(to_frigo)
+    q = 'SELECT player, COUNT(*), {} FROM player_move_stats {} GROUP BY player'.format(
+        ', '.join('SUM({})'.format(c) for c in MOVE_STAT_COLS),
+        ('WHERE ' + ' AND '.join(where)) if where else '')
+    out = {}
+    for row in conn.execute(q, params):
+        d = dict(zip(MOVE_STAT_COLS, row[2:]))
+        d['games'] = row[1]
+        out[row[0]] = d
+    return out
 
 
 def ensureSeasonDatesSchema(conn):

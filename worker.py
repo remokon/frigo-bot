@@ -121,6 +121,10 @@ def insertResult(db_path, sd_link, parsed=None):
     db.insertNewFrigo(c, progr, week, data, *participants, winner_name, poke_winner, sd_link, turns=num_turns,
                        start_time=start_time, end_time=end_time, duration=duration)
     db.updateStatsCacheForFrigo(c, progr, week, participants, spawns_for_cache, winner_name, poke_winner)
+    for player_data in players.values():
+        if 'move_stats' in player_data:
+            db.insertMoveStats(c, progr, player_data['id'], player_data['move_stats'])
+    c.commit()
 
     message = "Inserita Frigo Nr <code>{}</code>\n\nPartecipanti:".format(progr)
     for pid, player_data in players.items():

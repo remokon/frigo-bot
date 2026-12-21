@@ -43,6 +43,71 @@ Violet|Polar|East|West|Hoenn|Sinnoh|Kalos|Kanto|Hangry|Teal|Combat|Three-Segment
     return s
 
 
+PROTECT_MOVES = {
+    'Protect', 'Detect', "King's Shield", 'Spiky Shield', 'Baneful Bunker',
+    'Obstruct', 'Silk Trap', 'Burning Bulwark', 'Max Guard',
+}
+RECOVERY_MOVES = {
+    'Recover', 'Roost', 'Slack Off', 'Soft-Boiled', 'Milk Drink', 'Synthesis',
+    'Moonlight', 'Morning Sun', 'Shore Up', 'Rest', 'Wish', 'Heal Order',
+    'Strength Sap', 'Life Dew', 'Lunar Blessing', 'Jungle Healing',
+    'Floral Healing', 'Rapid Spin Heal', 'Purify', 'Swallow', 'Heal Pulse',
+}
+GUNK_SHOT = 'Gunk Shot'
+
+
+def empty_move_stats():
+    return {'moves': 0, 'protect': 0, 'recovery': 0, 'dmg_hits': 0,
+            'crits': 0, 'gunk_uses': 0, 'gunk_miss': 0}
+
+
+def parse_move_stats(log_rows):
+    '''Statistiche sulle mosse cliccate da ogni seat (p1..p4), dal log Showdown.
+    - moves: mosse realmente scelte dal giocatore (escluse quelle con [from],
+      cioe' richiamate da Sleep Talk/Dancer/lockedmove ecc.)
+    - protect / recovery: click su mosse di protezione / recupero
+    - dmg_hits / crits: colpi diretti messi a segno (|-damage| senza [from]
+      sul bersaglio di un altro seat) e quelli andati a critico (|-crit| e'
+      riferito alla vittima, quindi si attribuisce all'ultimo attaccante)
+    - gunk_uses / gunk_miss: Gunk Shot usati (una riga move per bersaglio) e
+      quelli con [miss]
+    Torna {'p1': {...}, ..., 'p4': {...}}.'''
+    stats = {pid: empty_move_stats() for pid in ('p1', 'p2', 'p3', 'p4')}
+    actor = None
+    for row in log_rows:
+        if not row.startswith('|'):
+            continue
+        f = row.rstrip('\r').split('|')
+        kind = f[1] if len(f) > 1 else ''
+        if kind == 'move' and len(f) > 3:
+            actor = f[2][:2]
+            if actor not in stats:
+                actor = None
+                continue
+            if any(x.startswith('[from]') for x in f[4:]):
+                continue
+            st = stats[actor]
+            move = f[3]
+            st['moves'] += 1
+            if move in PROTECT_MOVES:
+                st['protect'] += 1
+            if move in RECOVERY_MOVES:
+                st['recovery'] += 1
+            if move == GUNK_SHOT:
+                st['gunk_uses'] += 1
+                if '[miss]' in f[4:]:
+                    st['gunk_miss'] += 1
+        elif kind in ('turn', 'upkeep'):
+            actor = None
+        elif actor and kind == '-damage' and len(f) > 3:
+            if not any(x.startswith('[from]') for x in f[4:]) and f[2][:2] != actor:
+                stats[actor]['dmg_hits'] += 1
+        elif actor and kind == '-crit' and len(f) > 2:
+            if f[2][:2] != actor:
+                stats[actor]['crits'] += 1
+    return stats
+
+
 def get_num_turns(log_rows):
     '''Numero totale di turni giocati in una frigo, letto dalle righe |turn|N
     del log Showdown (N e' il numero del turno appena iniziato, quindi l'ultimo
@@ -160,6 +225,11 @@ def parse_replay_log(log_text):
 
     # il pokewinner e' il wincon del vincitore, cioe' l'ultimo animale che ha mandato in campo
     pokewinner = players[winner_id]['ultimo_in_campo']
+
+    # statistiche mosse per seat (usate dal wrapped), salvate accanto a 'collo'
+    move_stats = parse_move_stats(log_rows)
+    for pid, ms in move_stats.items():
+        players[pid]['move_stats'] = ms
 
     num_turns = get_num_turns(log_rows)
     start_time, end_time = get_first_last_timestamps(log_rows)
