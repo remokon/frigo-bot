@@ -22,6 +22,7 @@ from datetime import date, datetime, timedelta
 
 import db
 import wrapped_joks as wj
+import wrapped_profiles
 
 KDF_ITER = 60000
 EXCLUDED_PLAYERS = {'bot'}
@@ -406,8 +407,55 @@ def soulmates(stats):
 
 # ---------------------------------------------------------------- payloads
 
-def _top(counter, n=5):
-    return sorted(counter.items(), key=lambda kv: (-kv[1], kv[0]))[:n]
+# Species whose real name contains a hyphen: Showdown drops it in the sprite filename (porygon-z -> porygonz)
+_HYPHEN_BASES = ('porygon-z', 'ho-oh', 'jangmo-o', 'hakamo-o', 'kommo-o', 'wo-chien', 'chien-pao', 'ting-lu', 'chi-yu')
+# Showdown has no gen9 static folder: its modern-style sprites live in 'dex' (gen5 = classic pixel sprites)
+SPRITE_SETS = {'gen5': 'gen5', 'gen9': 'home'}
+SPRITE_URL = 'https://play.pokemonshowdown.com/sprites/{}/{{}}.png'.format(SPRITE_SETS['gen5'])
+
+
+def sprite_slug(name):
+    '''Nome del file sprite di Showdown: id senza simboli, trattino solo prima della forma
+    (Porygon-Z -> porygonz, Charizard-Mega-X -> charizard-megax).'''
+    n = name.lower().replace(' ', '')
+    base, rest = None, ''
+    for b in _HYPHEN_BASES:
+        if n == b or n.startswith(b + '-'):
+            base, rest = b, n[len(b):].strip('-')
+            break
+    if base is None:
+        base, _, rest = n.partition('-')
+    clean = lambda x: re.sub(r'[^a-z0-9]', '', x)
+    return clean(base) + ('-' + clean(rest) if clean(rest) else '')
+
+
+def check_sprites(slugs):
+    '''Ritorna {slug: ok} verificando con una richiesta HEAD che lo sprite esista.'''
+    import requests
+    res = {}
+    for slug in sorted(set(slugs)):
+        try:
+            res[slug] = requests.head(SPRITE_URL.format(slug), timeout=15).status_code == 200
+        except Exception:
+            res[slug] = False
+    return res
+
+
+def sprite_data_uri(slug):
+    '''Scarica lo sprite e lo incorpora come data URI (cosi' l'export PNG non dipende dal CORS).'''
+    import requests
+    url = SPRITE_URL.format(slug)
+    try:
+        r = requests.get(url, timeout=15)
+        r.raise_for_status()
+        return 'data:image/png;base64,' + base64.b64encode(r.content).decode('ascii')
+    except Exception:
+        return url
+
+
+def _top(counter, n=5, prefer=()):
+    # ties: prefer items in `prefer` (e.g. mons the player sverginated), then alphabetical
+    return sorted(counter.items(), key=lambda kv: (-kv[1], kv[0] not in prefer, kv[0]))[:n]
 
 
 def _ranking_joke(rows, p, seed):
@@ -436,17 +484,33 @@ def _failed_joke(s, top_fail, seed):
 
 TIME_UNITS = [
     ('a gym session', 1.5),
+    ('Milano-Napoli by train', 4 + 40/60),
     ('a working day', 8),
-    ('The Lord of the Rings extended trilogy', 11 + 23 / 60),
+    ('watching all Lord of the Rings movies (extended)', 11 + 23 / 60),
     ('completing Pokémon Red/Blue', 26),
     ('non-stop reading The Brothers Karamazov', 40),
+    ('walking from Firenze to Genoa non-stop', 53),
     ('watching the whole JoJo anime (arcs 1~7)', 80),
-    ('completing Pokémon Black/White 100%', 165),
-    ('watching every single WolfeyVGC video ever', 578),
+    ('100%-ing Breath of the Wild', 194)
 ]
 
 
-def build_payload(p, stats, meta, soul):
+def _profile_payload(r, seed):
+    '''Frigante-profile frame (+ optional extra Gunk Shot frame). None if no profile.'''
+    if not r or not r['profiles']:
+        return None
+    sc = r['scores']
+    out = dict(title=r['title'], comment=r['comment'], compat=round(r['compat']),
+               kinds=r['profiles'], gunk=None)
+    if r['gunk_frame'] and sc['gunk_misser'] > 0:
+        d = r['detail']
+        out['gunk'] = dict(miss_pct=round(d['gunk_pct'], 1), uses=d['gunk_uses'], miss=d['gunk_miss'],
+                           field_pct=round(d['gunk_field_pct'], 1), p=round(d['gunk_p_holm'], 4),
+                           joke=wj.pick(wj.GUNK_MISSER, seed + 'gm'))
+    return out
+
+
+def build_payload(p, stats, meta, soul, profiles=None, pic=None):
     s = stats[p]
     year = meta['year']
     seed = '{}{}'.format(p, year)
@@ -478,7 +542,7 @@ def build_payload(p, stats, meta, soul):
     wc_joke = wj.pick(wj.WINCON_MANY if distinct >= sorted(all_distinct)[int(0.75 * (n - 1))] and distinct > 3
                       else wj.WINCON_FEW if distinct <= sorted(all_distinct)[int(0.25 * (n - 1))]
                       else wj.WINCON_MID, seed + 'w')
-    top_wc = [[m, c, s['wc_win'].get(m, 0)] for m, c in _top(s['wc_all'])]
+    top_wc = [[m, c, s['wc_win'].get(m, 0)] for m, c in _top(s['wc_all'], prefer={f['pokewinner'] for _, f in s['sverg']})]
     top_fail = [[m, c, s['wc_all'][m]] for m, c in _top(Counter({m: c for m, c in s['wc_fail'].items() if s['wc_win'].get(m, 0) == 0}))]
 
     sv = sorted(s['sverg'], key=lambda x: x[0])
@@ -487,8 +551,8 @@ def build_payload(p, stats, meta, soul):
     if sv:
         sv_counts = sorted(len(v['sverg']) for v in stats.values())
         sv_joke = wj.pick(wj.SVERG_ONE if len(sv) == 1
-                          else wj.SVERG_TOP if len(sv) >= sv_counts[int(0.75 * (n - 1))] and len(sv) > 2
-                          else wj.SVERG_FEW if len(sv) <= 3 else wj.SVERG_MANY, seed + 's')
+                          else wj.SVERG_TOP if len(sv) >= sv_counts[int(0.85 * (n - 1))] and len(sv) > 2
+                          else wj.SVERG_FEW if len(sv) <= 7 else wj.SVERG_MANY, seed + 's')
         sverg = dict(count=len(sv), first=sv_item(sv[0][1]), last=sv_item(sv[-1][1]), joke=sv_joke)
     else:
         sverg = dict(count=0, first=None, last=None, joke=wj.pick(wj.SVERG_NONE, seed + 's'))
@@ -524,7 +588,7 @@ def build_payload(p, stats, meta, soul):
                    imputed=s['imputed'], rank=rank_games, of=n, share=round(share * 100, 1),
                    wins=s['wins'], winrate=round(wr * 100, 1), wr_rank=_rank(wrs, p),
                    wr_joke=wj.pick(wj.WINRATE_HIGH, seed + 'wh') if _rank(wrs, p) <= max(1, n // 4)
-                   else wj.pick(wj.WINRATE_LOW, seed + 'wl') if _rank(wrs, p) > n - max(1, n // 4)
+                   else wj.pick(wj.WINRATE_LOW, seed + 'wl') if wr < 0.225
                    else wj.pick(wj.WINRATE_MID, seed + 'wm'),
                    mean_min=round(meta['mean_dur_min'], 1), time_units=time_units),
         ranking=dict(date=meta['global_ranking']['date'], rows=meta['global_ranking']['rows'], you=p,
@@ -534,10 +598,12 @@ def build_payload(p, stats, meta, soul):
                     best_idx=best, gap_i0=gi0, gap_i1=gi1,
                     best_n=wk[best], best_label=meta['labels'][best],
                     first=s['first_game'].strftime('%d %b'), last=s['last_game'].strftime('%d %b')),
-        wincon=dict(distinct=distinct, total=s['wincons'], top=top_wc, joke=wc_joke),
+        wincon=dict(distinct=distinct, total=s['wincons'], top=top_wc, sprite=sprite_slug(top_wc[0][0]) if top_wc else None, joke=wc_joke),
         failed=dict(top=top_fail, joke=_failed_joke(s, top_fail, seed)),
         sverg=sverg,
         chinotto=dict(score=round(s['chinotto'], 1), rank=_rank(ch, p), of=n, cessi=s['cesso_tries'], joke=ch_joke),
+        pic=pic,
+        profile=_profile_payload(profiles.get(p), seed) if profiles else None,
         soulmate=dict(name=sm['name'], match=sm['match'], shared=sm['shared'], anti=sm['anti'],
                       anti_match=sm['anti_match'], joke=wj.pick(wj.SOULMATE_HIGH if sm['match'] >= 70 else wj.SOULMATE_MID if sm['match'] >= 45
                                    else wj.SOULMATE_LOW, seed + 'sm'),
@@ -546,23 +612,83 @@ def build_payload(p, stats, meta, soul):
     )
 
 
-def generate(db_path, year, out_path, pw_path=None):
+PICS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'resources', 'tg_pics')
+HANDLES_CSV = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tg_handles.csv')
+
+
+def fetch_tg_pic(player, handle):
+    '''Foto profilo Telegram (data URI jpeg 256px) letta dalla pagina pubblica
+    t.me/<handle> (og:image). Cache su disco in resources/tg_pics. None se manca.'''
+    import io
+    import requests
+    if not handle:
+        return None
+    os.makedirs(PICS_DIR, exist_ok=True)
+    path = os.path.join(PICS_DIR, player + '.jpg')
+    if not os.path.exists(path):
+        try:
+            html = requests.get('https://t.me/' + handle.lstrip('@'), timeout=15).text
+            m = re.search(r'<meta property="og:image" content="([^"]+)"', html)
+            if not m or 'telesco.pe' not in m.group(1):
+                return None  # nessuna foto (o logo di default di telegram)
+            raw = requests.get(m.group(1), timeout=15).content
+            from PIL import Image
+            im = Image.open(io.BytesIO(raw)).convert('RGB')
+            im.thumbnail((256, 256))
+            im.save(path, 'JPEG', quality=85)
+        except Exception as e:
+            print('profile pic {} ({}): {}'.format(player, handle, e))
+            return None
+    with open(path, 'rb') as f:
+        return 'data:image/jpeg;base64,' + base64.b64encode(f.read()).decode('ascii')
+
+
+def generate(db_path, year, out_path, pw_path=None, sprite_gen='gen5', site_dir=None):
+    global SPRITE_URL
+    SPRITE_URL = 'https://play.pokemonshowdown.com/sprites/{}/{{}}.png'.format(SPRITE_SETS[sprite_gen])
     conn = db.openDbConn(db_path)
+    if os.path.exists(HANDLES_CSV):
+        db.syncTgHandles(conn, HANDLES_CSV)
+    handles = db.getTgHandles(conn)
     stats, meta = build_stats(conn, year)
     soul = soulmates(stats)
+    profiles = wrapped_profiles.compute_profiles(conn, year, stats, meta)
     mons = db.getAllMons(conn)
     db.closeDbConn(conn)
     pw_path = pw_path or os.path.join(os.path.dirname(os.path.abspath(db_path)), 'wrapped_passwords.json')
     salt, pws = load_passwords(pw_path, sorted(stats), mons)
-    entries = [encrypt_payload(pws[p], bytes.fromhex(salt), build_payload(p, stats, meta, soul)) for p in sorted(stats)]
+    payloads = {p: build_payload(p, stats, meta, soul, profiles, fetch_tg_pic(p, handles.get(p))) for p in sorted(stats)}
+    ok = check_sprites(pl['wincon']['sprite'] for pl in payloads.values() if pl['wincon']['sprite'])
+    for p, pl in payloads.items():
+        sl = pl['wincon']['sprite']
+        if sl and not ok[sl]:
+            print('SPRITE NOT FOUND: {} (top wincon {}) -> {}'.format(p, pl['wincon']['top'][0][0], SPRITE_URL.format(sl)))
+            pl['wincon']['sprite'] = None
+        elif sl:
+            pl['wincon']['sprite'] = sprite_data_uri(sl)
+    entries = [encrypt_payload(pws[p], bytes.fromhex(salt), payloads[p]) for p in sorted(stats)]
     with open(TEMPLATE_PATH, encoding='utf-8') as f:
         html = f.read()
     with open(FONT_PATH, 'rb') as f:
         font_data = base64.b64encode(f.read()).decode('ascii')
     html = html.replace('__FONT_DATA__', font_data)
-    html = html.replace('__DATA__', json.dumps(dict(salt=salt, iter=KDF_ITER, year=year, entries=entries)))
-    with open(out_path, 'w', encoding='utf-8') as f:
-        f.write(html)
+    if site_dir:
+        # static site: shell without data + one encrypted file per player (named by key-derived id)
+        d = os.path.join(site_dir, 'd')
+        os.makedirs(d, exist_ok=True)
+        for old in os.listdir(d):
+            os.remove(os.path.join(d, old))
+        for e in entries:
+            with open(os.path.join(d, e['id'] + '.json'), 'w') as f:
+                json.dump({'ct': e['ct'], 'mac': e['mac']}, f)
+        shell = html.replace('__DATA__', json.dumps(dict(salt=salt, iter=KDF_ITER, year=year, tgOnly=True)))
+        with open(os.path.join(site_dir, 'index.html'), 'w', encoding='utf-8') as f:
+            f.write(shell)
+        open(os.path.join(site_dir, '.nojekyll'), 'w').close()
+    else:
+        html = html.replace('__DATA__', json.dumps(dict(salt=salt, iter=KDF_ITER, year=year, entries=entries)))
+        with open(out_path, 'w', encoding='utf-8') as f:
+            f.write(html)
     return {p: pws[p] for p in sorted(stats)}
 
 
@@ -571,6 +697,8 @@ if __name__ == '__main__':
     ap.add_argument('--year', type=int, default=date.today().year)
     ap.add_argument('--out', default='wrapped.html')
     ap.add_argument('--db', default=os.environ.get('DB_PATH', 'frigo.db'))
+    ap.add_argument('--sprites', choices=sorted(SPRITE_SETS), default='gen5', help='Showdown sprite set for partner pokemon')
+    ap.add_argument('--site-dir', help='write a GitHub Pages site (index.html + d/*.json) here instead of a single html')
     a = ap.parse_args()
-    for player, pw in generate(a.db, a.year, a.out).items():
+    for player, pw in generate(a.db, a.year, a.out, sprite_gen=a.sprites, site_dir=a.site_dir).items():
         print('{:<16}{}'.format(player, pw))

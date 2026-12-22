@@ -949,6 +949,9 @@ async def chinotto_command(update: Update, context: ContextTypes.DEFAULT_TYPE, p
     return
 
 
+WRAPPED_PICKER_USER_ID = 27847683
+
+
 async def wrapped_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
     import json
     if update.effective_chat.type != ChatType.PRIVATE:
@@ -968,17 +971,22 @@ async def wrapped_command(update: Update, context: ContextTypes.DEFAULT_TYPE, pa
         return
     try:
         with open(os.path.join(base, 'wrapped_passwords.json')) as f:
-            password = json.load(f)['passwords'][player]
+            all_passwords = json.load(f)['passwords']
+            password = all_passwords[player]
     except Exception:
         await update.message.reply_text("Non ho una password per te, chiedi a un admin.")
         return
     url = os.environ.get('WRAPPED_URL')
     if url:
+        from urllib.parse import quote
+        frag = 'pw=' + quote(password)
+        if user.id == WRAPPED_PICKER_USER_ID:  # this user can browse everyone's wrapped via a dropdown
+            frag += '&all=' + quote(json.dumps(all_passwords))
         from telegram import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
         await update.message.reply_text(
             "Ecco il tuo wrapped, animale. Tocca il bottone.",
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
-                "🎁 Apri il Wrapped", web_app=WebAppInfo(url=url.rstrip('/') + '/?v={}#pw={}'.format(int(time.time()), password)))]]))
+                "🎁 Apri il Wrapped", web_app=WebAppInfo(url=url.rstrip('/') + '/?v={}#{}'.format(int(time.time()), frag)))]]))
         return
     html_path = os.path.join(base, 'wrapped.html')
     if not os.path.exists(html_path):
