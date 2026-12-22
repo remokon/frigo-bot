@@ -972,6 +972,14 @@ async def wrapped_command(update: Update, context: ContextTypes.DEFAULT_TYPE, pa
     except Exception:
         await update.message.reply_text("Non ho una password per te, chiedi a un admin.")
         return
+    url = os.environ.get('WRAPPED_URL')
+    if url:
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
+        await update.message.reply_text(
+            "Ecco il tuo wrapped, animale. Tocca il bottone.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+                "🎁 Apri il Wrapped", web_app=WebAppInfo(url=url.rstrip('/') + '/#pw=' + password))]]))
+        return
     html_path = os.path.join(base, 'wrapped.html')
     if not os.path.exists(html_path):
         await update.message.reply_text("Il wrapped non è ancora pronto.")
