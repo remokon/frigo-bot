@@ -978,7 +978,7 @@ async def wrapped_command(update: Update, context: ContextTypes.DEFAULT_TYPE, pa
         await update.message.reply_text(
             "Ecco il tuo wrapped, animale. Tocca il bottone.",
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
-                "🎁 Apri il Wrapped", web_app=WebAppInfo(url=url.rstrip('/') + '/#pw=' + password))]]))
+                "🎁 Apri il Wrapped", web_app=WebAppInfo(url=url.rstrip('/') + '/?v={}#pw={}'.format(int(time.time()), password)))]]))
         return
     html_path = os.path.join(base, 'wrapped.html')
     if not os.path.exists(html_path):
