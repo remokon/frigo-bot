@@ -979,7 +979,8 @@ async def wrapped_command(update: Update, context: ContextTypes.DEFAULT_TYPE, pa
     with open(html_path, 'rb') as f:
         await update.message.reply_document(f, filename='frigo_wrapped.html')
     await update.message.reply_text(
-        "Questa è la tua password: {}. Apri il file e inseriscila per sbloccare il tuo wrapped.".format(password))
+        "Questa è la tua password: <code>{}</code> (cliccaci sopra per copiarla). Apri il file e inseriscila per sbloccare il tuo wrapped.".format(password),
+        parse_mode='HTML')
 
 
 async def winstreaks_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
