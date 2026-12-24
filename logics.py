@@ -5,7 +5,7 @@ def calcMarvWr(giocate, vinte, totali, base=10000):
     if giocate == 0:
         return 0
     original_pond_wr = vinte * math.log(giocate) / giocate
-    marvWr = original_pond_wr / math.log(totali - giocate)
+    marvWr = original_pond_wr / math.log(max(totali - giocate, 2))  # >=2: all'inizio di un formato c'e' chi le ha giocate tutte
     to_base = int(marvWr * base)
     return to_base
 

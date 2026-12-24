@@ -1,10 +1,23 @@
+import os
 import re
 import requests
 
 REPLAY_TIMEOUT_SECONDS = 15
 
 
+MEGA_RE = re.compile(r'-Mega(?:-[XYZ])?$')
+
+
+def _seat_nick(row):
+    '''Da "|switch|p3b: Nick|..." a ('p3', 'Nick').'''
+    ident = row.split('|')[2]
+    return ident[:2], ident.split(':', 1)[-1].strip()
+
+
 def get_clean_mon_name(mon_name):
+    mega = MEGA_RE.search(mon_name)
+    if mega:  # pulisce la forma cosmetica anche sotto il suffisso -Mega
+        return get_clean_mon_name(mon_name[:mega.start()]) + mega.group(0)
     ALT_FORMS = """Busted|Tera|Continental|Unova|Monsoon|Jungle|Marine|Sandstorm|Rainbow-Swirl|Sun|Ruby-Cream|Terastal|Hero|Four|Tundra|Droopy|River|\
     Savanna|Archipelago|Icy Snow|Mint-Cream|Matcha-Cream|Dada|Ocean|Modern|Original|Garden|Summer|Winter|Spring|Fall|Autumn|Ruby-Swirl|Caramel-Swirl|\
 Violet|Polar|East|West|Hoenn|Sinnoh|Kalos|Kanto|Hangry|Teal|Combat|Three-Segment|Johto|Lemon-Cream|Salted-Cream|Indigo|Blue|Green|Red|Orange|Yellow|Antique|Elegant|World|\
@@ -304,8 +317,30 @@ def get_first_last_timestamps(log_rows):
     return closest_timestamp(turn_one_index), closest_timestamp(winner_index)
 
 
+CHAMP_ID_RE = re.compile(r'gen9championsfreeforallrandombattle-\d+(?:-[a-z0-9]+pw)?')
+
+
+def champ_replay_link(text):
+    '''Link canonico (quello salvato e mostrato) del replay Champions citato in
+    `text`, qualunque sia l'host usato; None se non c'e'.'''
+    match = CHAMP_ID_RE.search(text)
+    if not match:
+        return None
+    base = os.environ.get('CHAMP_REPLAY_PUBLIC_URL') or 'http://129.152.29.129:8000'
+    return '{}/replays/{}'.format(base.rstrip('/'), match.group(0))
+
+
+def _fetch_url(link_replay):
+    # il server Champions gira sulla stessa macchina del bot: si scarica da li'
+    match = CHAMP_ID_RE.search(link_replay)
+    if not match:
+        return link_replay + '.json'
+    base = os.environ.get('CHAMP_REPLAY_FETCH_URL') or 'http://localhost:8000'
+    return '{}/replays/{}.json'.format(base.rstrip('/'), match.group(0))
+
+
 def elab_sd_replay(link_replay):
-    response = requests.get(link_replay + ".json", timeout=REPLAY_TIMEOUT_SECONDS)
+    response = requests.get(_fetch_url(link_replay), timeout=REPLAY_TIMEOUT_SECONDS)
     response.raise_for_status()
     data = response.json()
     return parse_replay_log(data['log'])
@@ -326,7 +361,9 @@ def read_replay_html(html_text):
     if not log_match:
         raise ValueError('Log di battaglia (battle-log-data) non trovato nell\'HTML')
     id_match = REPLAY_HTML_ID_RE.search(html_text)
-    link = REPLAY_BASE_URL + id_match.group(1) if id_match else None
+    link = None
+    if id_match:
+        link = champ_replay_link(id_match.group(1)) or REPLAY_BASE_URL + id_match.group(1)
     return link, log_match.group(1)
 
 
@@ -351,6 +388,8 @@ def parse_replay_log(log_text):
                }
 
     log_rows = log_text.split('\n')
+    # (seat, nickname) -> specie con cui e' in campo, per rinominarla se megaevolve
+    species_by_nick = {}
     winner = None
     winner_id = None
     for log_i in log_rows:
@@ -376,6 +415,21 @@ def parse_replay_log(log_text):
             is_shiny = 'shiny' in {detail.strip().lower() for detail in details[1:]}
             players[pid]['animali'][animale] = players[pid]['animali'].get(animale, False) or is_shiny
             players[pid]['ultimo_in_campo'] = animale
+            species_by_nick[_seat_nick(log_i)] = animale
+
+        # un Pokemon che megaevolve conta solo come Mega (le mega successive
+        # entrate in campo hanno gia' il nome -Mega); se non megaevolve mai
+        # resta la forma base
+        if log_i.startswith('|detailschange|'):
+            pid = log_i.split('|')[2][:2]
+            mega = get_clean_mon_name(log_i.split('|')[3].split(',')[0])
+            base = species_by_nick.get(_seat_nick(log_i))
+            if MEGA_RE.search(mega) and base and base != mega:
+                animali = players[pid]['animali']
+                animali[mega] = animali.pop(base, False) or animali.get(mega, False)
+                if players[pid]['ultimo_in_campo'] == base:
+                    players[pid]['ultimo_in_campo'] = mega
+                species_by_nick[_seat_nick(log_i)] = mega
 
         if log_i.startswith('|win|'):
             winner = log_i.split('|')[2]

@@ -17,6 +17,7 @@ from datetime import datetime
 import html
 import os
 import re
+import requests
 import time
 
 import db
@@ -44,11 +45,24 @@ F_WINDOW_SECONDS = 5 * 60
 F_THRESHOLD = 4
 
 
+FORMAT_SUFFIX_RE = re.compile(r',\s*(sv|champions|champ|all)\s*$', re.IGNORECASE)
+
+
+def split_format(text, default='champ'):
+    '''Da "/cmd argomenti, formato" a (argomenti, formato).'''
+    arguments = re.sub(r'^/\w+(@\w+)?', '', text).strip()
+    match = FORMAT_SUFFIX_RE.search(arguments)
+    if not match:
+        return arguments, default
+    fmt = match.group(1).lower()
+    return arguments[:match.start()].strip(), 'champ' if fmt == 'champions' else fmt
+
+
 async def log_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
     message = update.effective_message
     if not message or not message.text:
         return
-    command = message.text.split()[0].split('@')[0]
+    command = message.text.split()[0].split('@')[0].split(',')[0]
     chat = update.effective_chat
     in_group = chat.type in ('group', 'supergroup')
 
@@ -62,7 +76,13 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE, pat
     if user.username and user.username.lower() == TROLL_USERNAME:
         _troll_last_replay[user.id] = time.time()
 
-    result = worker.insertResult(path, update.message.text)
+    # i replay Champions arrivano con host diversi: si usa il link canonico
+    link = replay_reader.champ_replay_link(update.message.text) or update.message.text
+    try:
+        result = worker.insertResult(path, link)
+    except requests.RequestException:
+        await update.message.reply_text('Non riesco a scaricare il replay, riprova o mandami l\'html')
+        return
     await _reply_insert_result(update, result)
 
 
@@ -175,39 +195,44 @@ async def f_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def winrate_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
-    include_occasional = bool(context.args and context.args[0].lower() in ('all', 'tutti'))
+    arguments, fmt = split_format(update.message.text, 'champ')
+    include_occasional = arguments.lower() in ('full', 'tutti')
     await update.message.reply_text(
-        worker.rank_winrate(path, include_occasional), parse_mode='HTML',
+        worker.rank_winrate(path, include_occasional, fmt=fmt), parse_mode='HTML',
         reply_markup=ReplyKeyboardRemove()
     )
     return
 
 
 async def global_rank_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
+    arguments, fmt = split_format(update.message.text, 'all')
     await update.message.reply_text(
-        worker.rank_all(path), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
+        worker.rank_all(path, fmt=fmt), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
     )
     return
 
 
 async def week_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
+    arguments, fmt = split_format(update.message.text, 'champ')
     await update.message.reply_text(
-        worker.rank_week(path), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
+        worker.rank_week(path, fmt=fmt), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
     )
     return
 
 
 async def animali_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
+    arguments, fmt = split_format(update.message.text, 'champ')
     await update.message.reply_text(
-        worker.rank_pkmn(path), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
+        worker.rank_pkmn(path, fmt=fmt), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
     )
     return
 
 
 async def season_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
-    if context.args:
-        selector = ' '.join(context.args)
-        result, error = worker.sisoDetails(path, selector)
+    arguments, fmt = split_format(update.message.text, None)
+    if arguments:
+        selector = arguments
+        result, error = worker.sisoDetails(path, selector, fmt=fmt)
         if error:
             await update.message.reply_text(
                 error, parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
@@ -224,16 +249,17 @@ async def season_command(update: Update, context: ContextTypes.DEFAULT_TYPE, pat
         return
 
     await update.message.reply_text(
-        worker.rank_season(path), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
+        worker.rank_season(path, fmt=fmt), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
     )
     return
 
 
 async def sisograph_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
+    arguments, fmt = split_format(update.message.text, None)
     user = update.message.from_user
     if user.id not in SUPER_USERS:
         return
-    plot_path = worker.sisoProgression(path)
+    plot_path = worker.sisoProgression(path, fmt=fmt)
 
     await update.message.reply_photo(
         plot_path, caption='Andamento classifica siso', parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
@@ -242,8 +268,9 @@ async def sisograph_command(update: Update, context: ContextTypes.DEFAULT_TYPE, 
 
 
 async def score_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
+    arguments, fmt = split_format(update.message.text, 'champ')
     await update.message.reply_text(
-        worker.global_score(path), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
+        worker.global_score(path, fmt=fmt), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
     )
     return
 
@@ -270,13 +297,14 @@ async def query_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path
 
 
 async def closeweek_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
+    arguments, fmt = split_format(update.message.text, None)
     user = update.message.from_user
     if user.id not in SUPER_USERS:
         await update.message.reply_text(
             'Che è, ti vuoi cheattare il califfo?', parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
         )
         return
-    message = worker.closeWeek(path)
+    message = worker.closeWeek(path, fmt=fmt)
     await update.message.reply_text(
         message, parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
     )
@@ -469,25 +497,26 @@ async def tag_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
 
 
 async def cal_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
+    arguments, fmt = split_format(update.message.text, None)
     await update.message.reply_text(
-        worker.calippi(path), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
+        worker.calippi(path, fmt=fmt), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
     )
     return
 
 
 async def sisos_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
+    arguments, fmt = split_format(update.message.text, None)
     await update.message.reply_text(
-        worker.sisoHallOfFame(path), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
+        worker.sisoHallOfFame(path, fmt=fmt), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
     )
     return
 
 
 async def animale_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
-    command = update.message.text
-    cmds = command.split(' ')
-    if len(cmds) > 1:
-        animale = command.replace("/animale ", '')
-        message = worker.wins_animale(animale, path)
+    arguments, fmt = split_format(update.message.text, 'champ')
+    if arguments:
+        animale = arguments
+        message = worker.wins_animale(animale, path, fmt=fmt)
         await update.message.reply_text(
             message, parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
         )
@@ -500,10 +529,11 @@ async def animale_command(update: Update, context: ContextTypes.DEFAULT_TYPE, pa
 
 
 async def sini_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
-    if context.args:
-        message = worker.shinyStats(' '.join(context.args), path)
+    arguments, fmt = split_format(update.message.text, 'champ')
+    if arguments:
+        message = worker.shinyStats(arguments, path, fmt=fmt)
     else:
-        message = worker.shinyWins(path)
+        message = worker.shinyWins(path, fmt=fmt)
     await update.message.reply_text(
         message, parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
     )
@@ -511,7 +541,7 @@ async def sini_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path)
 
 
 async def spawn_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
-    arguments = update.message.text.partition(' ')[2].strip()
+    arguments, fmt = split_format(update.message.text, 'champ')
     parts = arguments.rsplit(maxsplit=1)
     min_games = 0
     animale = arguments
@@ -530,7 +560,7 @@ async def spawn_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path
         )
         return
 
-    message = worker.spawnRanking(animale, path, min_games)
+    message = worker.spawnRanking(animale, path, min_games, fmt=fmt)
     await update.message.reply_text(
         message, parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
     )
@@ -538,7 +568,7 @@ async def spawn_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path
 
 
 async def coppia_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
-    arguments = update.message.text.partition(' ')[2].strip()
+    arguments, fmt = split_format(update.message.text, 'champ')
     player, separator, pokemon = arguments.partition(',')
     if not separator or not player.strip() or not pokemon.strip():
         await update.message.reply_text(
@@ -547,7 +577,7 @@ async def coppia_command(update: Update, context: ContextTypes.DEFAULT_TYPE, pat
         )
         return
 
-    message = worker.coppia(player.strip(), pokemon.strip(), path)
+    message = worker.coppia(player.strip(), pokemon.strip(), path, fmt=fmt)
     await update.message.reply_text(
         message, parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
     )
@@ -555,11 +585,10 @@ async def coppia_command(update: Update, context: ContextTypes.DEFAULT_TYPE, pat
 
 
 async def player_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
-    command = update.message.text
-    cmds = command.split(' ')
-    if len(cmds) > 1:
-        player = command.replace("/player ", '')
-        message = worker.playerCard(player, path)
+    arguments, fmt = split_format(update.message.text, 'champ')
+    if arguments:
+        player = arguments
+        message = worker.playerCard(player, path, fmt=fmt)
         await update.message.reply_text(
             message, parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
         )
@@ -572,18 +601,19 @@ async def player_command(update: Update, context: ContextTypes.DEFAULT_TYPE, pat
 
 
 async def frigo_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
-    command = update.message.text
-    cmds = command.split(' ')
-    if len(cmds) > 1:
-        arg = command.replace("/frigo ", '').strip()
+    arguments, fmt = split_format(update.message.text, None)
+    if arguments:
+        arg = arguments
+        # un numero preciso si trova sempre, il resto segue la regola del default
+        fmt = fmt or ('all' if arg.isdigit() else 'champ')
         if arg.lower() == 'random':
-            message = worker.frigoInfoRandom(path)
+            message = worker.frigoInfoRandom(path, fmt=fmt)
         elif arg.lower() in ('last', 'ultima'):
-            message = worker.frigoInfoLast(path)
+            message = worker.frigoInfoLast(path, fmt=fmt)
         elif arg.isdigit():
-            message = worker.frigoInfo(int(arg), path)
+            message = worker.frigoInfo(int(arg), path, fmt=fmt)
         else:
-            message = worker.frigoInfoForMon(arg, path)
+            message = worker.frigoInfoForMon(arg, path, fmt=fmt)
         await update.message.reply_text(
             message, parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
         )
@@ -596,11 +626,10 @@ async def frigo_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path
 
 
 async def pokewinners_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
-    command = update.message.text
-    cmds = command.split(' ')
-    if len(cmds) > 1:
-        player = command.replace("/pokewinners ", '')
-        message = worker.pokewinners(player, path)
+    arguments, fmt = split_format(update.message.text, 'champ')
+    if arguments:
+        player = arguments
+        message = worker.pokewinners(player, path, fmt=fmt)
         await update.message.reply_text(
             message, parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
         )
@@ -613,11 +642,10 @@ async def pokewinners_command(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 
 async def predilette_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
-    command = update.message.text
-    cmds = command.split(' ')
-    if len(cmds) > 1:
-        player = command.replace("/predilette ", '')
-        message = worker.predilette(player, path)
+    arguments, fmt = split_format(update.message.text, 'champ')
+    if arguments:
+        player = arguments
+        message = worker.predilette(player, path, fmt=fmt)
         await update.message.reply_text(
             message, parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
         )
@@ -630,11 +658,10 @@ async def predilette_command(update: Update, context: ContextTypes.DEFAULT_TYPE,
 
 
 async def affettive_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
-    command = update.message.text
-    cmds = command.split(' ')
-    if len(cmds) > 1:
-        player = command.replace("/affettive ", '')
-        message = worker.affettive(player, path)
+    arguments, fmt = split_format(update.message.text, 'champ')
+    if arguments:
+        player = arguments
+        message = worker.affettive(player, path, fmt=fmt)
         await update.message.reply_text(
             message, parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
         )
@@ -647,11 +674,10 @@ async def affettive_command(update: Update, context: ContextTypes.DEFAULT_TYPE, 
 
 
 async def secchezza_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
-    command = update.message.text
-    cmds = command.split(' ')
-    if len(cmds) > 1:
-        player = command.replace("/secchezza ", '')
-        message = worker.secchezza(player, path)
+    arguments, fmt = split_format(update.message.text, 'champ')
+    if arguments:
+        player = arguments
+        message = worker.secchezza(player, path, fmt=fmt)
         await update.message.reply_text(
             message, parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
         )
@@ -664,23 +690,25 @@ async def secchezza_command(update: Update, context: ContextTypes.DEFAULT_TYPE, 
 
 
 async def andazzo_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
+    arguments, fmt = split_format(update.message.text, 'champ')
+    args = arguments.split()
     n_weeks = None
-    if context.args:
-        arg = context.args[0].lower()
-        if arg == 'all':
-            if len(context.args) > 1:
+    if args:
+        arg = args[0].lower()
+        if arg == 'full':
+            if len(args) > 1:
                 await update.message.reply_text('quante robe me stai a di\'', reply_markup=ReplyKeyboardRemove())
                 return
         else:
             try:
                 n_weeks = int(arg)
-                if n_weeks < 1 or len(context.args) > 1:
+                if n_weeks < 1 or len(args) > 1:
                     raise ValueError
             except ValueError:
-                await update.message.reply_text('o un numero o all o niente, famme capi\'', reply_markup=ReplyKeyboardRemove())
+                await update.message.reply_text('o un numero o full o niente, famme capi\'', reply_markup=ReplyKeyboardRemove())
                 return
 
-    plot_path = worker.frigoFrequency(path, n_weeks=n_weeks)
+    plot_path = worker.frigoFrequency(path, n_weeks=n_weeks, fmt=fmt)
 
     await update.message.reply_photo(
         plot_path, caption='Frigo per settimana', parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
@@ -689,11 +717,13 @@ async def andazzo_command(update: Update, context: ContextTypes.DEFAULT_TYPE, pa
 
 
 async def andazzino_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
+    arguments, fmt = split_format(update.message.text, 'champ')
+    args = arguments.split()
     n_days = 7
-    if context.args:
+    if args:
         try:
-            n_days = int(context.args[0])
-            if not 2 < n_days <= 30 or len(context.args) > 1:
+            n_days = int(args[0])
+            if not 2 < n_days <= 30 or len(args) > 1:
                 raise ValueError
         except ValueError:
             await update.message.reply_text(
@@ -702,7 +732,7 @@ async def andazzino_command(update: Update, context: ContextTypes.DEFAULT_TYPE, 
             )
             return
 
-    plot_path = worker.frigoDailyFrequency(path, n_days=n_days)
+    plot_path = worker.frigoDailyFrequency(path, n_days=n_days, fmt=fmt)
     await update.message.reply_photo(
         plot_path, caption=f'Frigo al giorno negli ultimi {n_days} giorni',
         parse_mode='HTML', reply_markup=ReplyKeyboardRemove(),
@@ -720,7 +750,7 @@ COMMAND_SECTIONS = [
     ("📊 Classifiche", [
         ("week", "classifica settimana in corso"),
         ("global", "classifica all time"),
-        ("winrate", "classifica giocatori per winrate (minimo 2% delle frigo giocate; /winrate all include gli occasionali)"),
+        ("winrate", "classifica giocatori per winrate (minimo 2% delle frigo giocate; /winrate full include gli occasionali)"),
         ("season / siso [numero|nome]", "classifica stagione in corso; con numero o nome mostra risultato e grafico di una siso"),
         ("sisos", "albo d'oro delle siso"),
         ("score", "classifica per punteggio MarvWr"),
@@ -760,7 +790,7 @@ COMMAND_SECTIONS = [
     ]),
     ("🧊 Altro", [
         ("frigo &lt;numero&gt;", "dettagli di una frigo specifica"),
-        ("andazzo [numero|all]", "grafico frigo giocate per settimana"),
+        ("andazzo [numero|full]", "grafico frigo giocate per settimana"),
         ("andazzino [giorni]", "frigo giocate giorno per giorno (da 3 a 30 giorni, default 7)"),
         ("calc", "link al damage calc di Showdown"),
         ("ladder", "vedi tu"),
@@ -774,7 +804,11 @@ async def comandi_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     for title, commands in COMMAND_SECTIONS:
         lines = "\n".join(f"<code>/{cmd}</code> - {desc}" for cmd, desc in commands)
         sections.append(f"<b>{title}</b>\n{lines}")
-    message = "Comandi!\n\n" + "\n\n".join(sections)
+    message = (
+        "Comandi!\n\nAggiungi <code>, sv</code>, <code>, champ</code> o <code>, all</code> in fondo a un comando "
+        "per scegliere l'era (es. <code>/player nome, sv</code>). Di default: champ, tranne /global (all).\n\n"
+        + "\n\n".join(sections)
+    )
     await update.message.reply_text(
         message, parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
     )
@@ -789,21 +823,24 @@ async def send_link_calc(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def unicum_ladder_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
+    arguments, fmt = split_format(update.message.text, 'champ')
     await update.message.reply_text(
-        worker.LadderUnici(path), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
+        worker.LadderUnici(path, fmt=fmt), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
     )
     return
 
 
 async def ladrismo_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
+    arguments, fmt = split_format(update.message.text, 'champ')
     await update.message.reply_text(
-        worker.LadderLadrismo(path), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
+        worker.LadderLadrismo(path, fmt=fmt), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
     )
     return
 
 
 async def ladrone_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
-    if not context.args:
+    arguments, fmt = split_format(update.message.text, 'champ')
+    if not arguments:
         await update.message.reply_text(
             'e dimmi chi: <code>/ladrone nome</code>',
             parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
@@ -811,13 +848,14 @@ async def ladrone_command(update: Update, context: ContextTypes.DEFAULT_TYPE, pa
         return
 
     await update.message.reply_text(
-        worker.LadronePlayer(' '.join(context.args), path),
+        worker.LadronePlayer(arguments, path, fmt=fmt),
         parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
     )
 
 
 async def ladrato_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
-    if not context.args:
+    arguments, fmt = split_format(update.message.text, 'champ')
+    if not arguments:
         await update.message.reply_text(
             'e dimmi chi: <code>/ladrato nome</code>',
             parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
@@ -825,16 +863,16 @@ async def ladrato_command(update: Update, context: ContextTypes.DEFAULT_TYPE, pa
         return
 
     await update.message.reply_text(
-        worker.LadratoPlayer(' '.join(context.args), path),
+        worker.LadratoPlayer(arguments, path, fmt=fmt),
         parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
     )
 
 
 async def sverginate_player_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
-    command = update.message.text
-    if len(command.split()) > 1:
-        player = command.split(maxsplit=1)[1]
-        message = worker.SverginatiPlayer(player, path)
+    arguments, fmt = split_format(update.message.text, 'champ')
+    if arguments:
+        player = arguments
+        message = worker.SverginatiPlayer(player, path, fmt=fmt)
         await update.message.reply_text(
             message, parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
         )
@@ -845,11 +883,10 @@ async def sverginate_player_command(update: Update, context: ContextTypes.DEFAUL
 
 
 async def unicum_player_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
-    command = update.message.text
-    cmds = command.split(' ')
-    if len(cmds) > 1:
-        player = command.replace("/unicum ", '')
-        message = worker.UniciPlayer(player, path)
+    arguments, fmt = split_format(update.message.text, 'champ')
+    if arguments:
+        player = arguments
+        message = worker.UniciPlayer(player, path, fmt=fmt)
         await update.message.reply_text(
             message, parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
         )
@@ -862,60 +899,68 @@ async def unicum_player_command(update: Update, context: ContextTypes.DEFAULT_TY
 
 
 async def cessi_list_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
+    arguments, fmt = split_format(update.message.text, 'champ')
     await update.message.reply_text(
-        worker.ListOfCessi(path), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
+        worker.ListOfCessi(path, fmt=fmt), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
     )
     return
 
 
 async def animali2_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
+    arguments, fmt = split_format(update.message.text, 'champ')
     await update.message.reply_text(
-        worker.WinrateAnimali(path), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
+        worker.WinrateAnimali(path, fmt=fmt), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
     )
     return
 
 
 async def desaparecidos_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
-    player = ' '.join(context.args) if context.args else None
+    arguments, fmt = split_format(update.message.text, 'champ')
+    player = arguments or None
     await update.message.reply_text(
-        worker.desaparecidos(path, player=player), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
+        worker.desaparecidos(path, player=player, fmt=fmt), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
     )
     return
 
 
 async def swingers_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
+    arguments, fmt = split_format(update.message.text, 'champ')
     await update.message.reply_text(
-        worker.swingRanking(path), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
+        worker.swingRanking(path, fmt=fmt), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
     )
     return
 
 
 async def wincons_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
+    arguments, fmt = split_format(update.message.text, 'champ')
     await update.message.reply_text(
-        worker.topWincons(path), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
+        worker.topWincons(path, fmt=fmt), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
     )
     return
 
 
 async def svergiconverters_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
+    arguments, fmt = split_format(update.message.text, 'champ')
     await update.message.reply_text(
-        worker.svergiconvertersRanking(path), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
+        worker.svergiconvertersRanking(path, fmt=fmt), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
     )
     return
 
 
 async def svergitryers_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
+    arguments, fmt = split_format(update.message.text, 'champ')
     await update.message.reply_text(
-        worker.svergitryersRanking(path), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
+        worker.svergitryersRanking(path, fmt=fmt), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
     )
     return
 
 
 async def forma_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
+    arguments, fmt = split_format(update.message.text, 'champ')
     window = 20
     has_window = False
     selector_parts = []
-    for arg in context.args:
+    for arg in arguments.split():
         if arg.isdigit():
             if has_window:
                 await update.message.reply_text(
@@ -937,14 +982,15 @@ async def forma_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path
 
     selector = ' '.join(selector_parts) or None
     await update.message.reply_text(
-        worker.form(path, selector, window), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
+        worker.form(path, selector, window, fmt=fmt), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
     )
     return
 
 
 async def chinotto_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
+    arguments, fmt = split_format(update.message.text, 'champ')
     await update.message.reply_text(
-        worker.edginessRanking(path), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
+        worker.edginessRanking(path, fmt=fmt), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
     )
     return
 
@@ -1000,25 +1046,25 @@ async def wrapped_command(update: Update, context: ContextTypes.DEFAULT_TYPE, pa
 
 
 async def winstreaks_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
-    command = update.message.text
-    cmds = command.split(' ')
+    arguments, fmt = split_format(update.message.text, 'champ')
+    cmds = arguments.split()
     limit = 5
-    if len(cmds) > 1 and cmds[1].isdigit():
-        limit = int(cmds[1])
+    if cmds and cmds[0].isdigit():
+        limit = int(cmds[0])
     await update.message.reply_text(
-        worker.winStreaks(path, limit), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
+        worker.winStreaks(path, limit, fmt=fmt), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
     )
     return
 
 
 async def losestreaks_command(update: Update, context: ContextTypes.DEFAULT_TYPE, path):
-    command = update.message.text
-    cmds = command.split(' ')
+    arguments, fmt = split_format(update.message.text, 'champ')
+    cmds = arguments.split()
     limit = 5
-    if len(cmds) > 1 and cmds[1].isdigit():
-        limit = int(cmds[1])
+    if cmds and cmds[0].isdigit():
+        limit = int(cmds[0])
     await update.message.reply_text(
-        worker.loseStreaks(path, limit), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
+        worker.loseStreaks(path, limit, fmt=fmt), parse_mode='HTML', reply_markup=ReplyKeyboardRemove()
     )
     return
 
@@ -1026,7 +1072,8 @@ async def losestreaks_command(update: Update, context: ContextTypes.DEFAULT_TYPE
 def start_bot(token, db_path):
     application = Application.builder().token(token).build()
 
-    m = MessageHandler(filters.Regex("(?=.*replay)(?=.*pokemonshowdown)(?=.*freeforallrandombattle)"),
+    m = MessageHandler(filters.Regex("(?=.*replay)(?=.*pokemonshowdown)(?=.*freeforallrandombattle)")
+                       | filters.Regex(r"replays/gen9championsfreeforallrandombattle-\d"),
                        partial(handle_message, path=db_path))
     m_replay_html = MessageHandler(
         filters.Document.MimeType("text/html") | filters.Document.FileExtension("html"),
