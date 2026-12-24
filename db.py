@@ -1572,6 +1572,13 @@ def getNonVincenti(conn):
     return spwaws
 
 
+def countPokewinners(conn):
+    '''Quanti animali diversi hanno vinto almeno una frigo.'''
+    cur = conn.cursor()
+    cur.execute('select count(distinct pokewinner) from frigos')
+    return cur.fetchone()[0]
+
+
 def getPokemonWinsPerSpawns(conn):
     query = '''select * from (
 select t1.animale as animale,spawns,wins,wins*10000/spawns as wr from (

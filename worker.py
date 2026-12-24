@@ -15,6 +15,10 @@ MIN_PAST_DURATIONS = 20
 NO_FRIGOS = 'Ancora nessuna frigo giocata qui'
 
 EDGY_CESSO_BONUS = 15
+# /cessi champions mostra la lista solo quando i cessi sono scesi a questo numero
+MAX_CESSI_CHAMP = 190
+# set in data/random-battles/champions/sets.json di pokemon-showdown
+CHAMP_ROSTER_SIZE = 342
 EDGY_RARE_BASE = 6
 EDGY_POPULAR_PENALTY_MAX = 12
 
@@ -2202,6 +2206,11 @@ def UniciPlayer(player, db_path, fmt='champ'):
 def ListOfCessi(db_path, fmt='champ'):
     c = db.openDbConn(db_path, fmt)
     cess = db.getNonVincenti(c)
+
+    # anche i mai spawnati sono cessi: senza, a inizio era la lista sarebbe corta
+    if fmt == 'champ' and CHAMP_ROSTER_SIZE - db.countPokewinners(c) > MAX_CESSI_CHAMP:
+        db.closeDbConn(c)
+        return "Niente wall of text, fai meno il simpatico e aspetta l'era dei cessi"
 
     message = 'Animali che non hanno mai vinto una frigo\nTotale: <code>{}</code>\n\n'.format(len(cess))
     message = message + ', '.join('{} ({})'.format(mon, tentativi) for mon, tentativi in cess)
