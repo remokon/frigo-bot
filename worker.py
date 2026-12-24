@@ -11,6 +11,8 @@ import replay_reader
 import logics
 
 MAX_RANKING_NAME_WIDTH = 10
+MIN_PAST_DURATIONS = 20
+NO_FRIGOS = 'Ancora nessuna frigo giocata qui'
 
 EDGY_CESSO_BONUS = 15
 EDGY_RARE_BASE = 6
@@ -42,7 +44,8 @@ def _durationOutlierMessage(duration_seconds, num_turns, past_durations):
     veloce di sempre (percentile <=5 o >=95 su past_durations, che non
     include la frigo corrente). Se batte il record assoluto lo segnala.'''
 
-    if not past_durations:
+    # con pochi precedenti (es. a inizio formato) ogni frigo sarebbe un record
+    if len(past_durations) < MIN_PAST_DURATIONS:
         return None
 
     mm, ss = divmod(int(duration_seconds), 60)
@@ -67,14 +70,15 @@ def _durationOutlierMessage(duration_seconds, num_turns, past_durations):
 def insertResult(db_path, sd_link, parsed=None):
     # check on link name
     if 'replay' not in sd_link:
-        return None, None
+        return None, None, None, None
     if 'freeforallrandombattle' not in sd_link:
-        return None, None
+        return None, None, None, None
 
-    c = db.openDbConn(db_path)
+    # tutte le statistiche della frigo sono relative al suo formato
+    c = db.openDbConn(db_path, db.formatOfLink(sd_link))
     if db.isSDReplayAlreadyLoaded(c, sd_link):
         c.close()
-        return "Replay già caricato", None
+        return "Replay già caricato", None, None, None
 
     # parsed: risultato già pronto di replay_reader.parse_replay_log (es. da HTML),
     # altrimenti il replay viene scaricato dal link
@@ -90,10 +94,10 @@ def insertResult(db_path, sd_link, parsed=None):
         player = db.getPlayerFromSDName(c, player_data['collo'])
         if not player:
             c.close()
-            return 'Ma chi cazzo è {}'.format(player_data['collo']), None
+            return 'Ma chi cazzo è {}'.format(player_data['collo']), None, None, None
         player_data['id'] = player
 
-    progr = db.getNumberOfFrigos(c) + 1
+    progr = db.getLastFrigoNumber(c) + 1
     week = db.getActualWeek(c)
     # salvataggio spawns
     spawns_for_cache = []
@@ -179,7 +183,7 @@ def _quadrielloReplayMessage(matches):
 def _pokemonWinRecap(conn, pokemon):
     """Riassume in ordine le vittorie di ogni giocatore con il Pokémon."""
     first_winner, first_win_frigo = db.getFirstWinnerOfMon(conn, pokemon)
-    if first_win_frigo is None or first_win_frigo == db.getNumberOfFrigos(conn):
+    if first_win_frigo is None or first_win_frigo == db.getLastFrigoNumber(conn):
         return None
 
     winners, wins = db.getWinsPkmn(conn, pokemon)
@@ -219,7 +223,10 @@ def _newSisoLeaderMessage(conn, progr):
     season = db.getCurrentSeason(conn)
     if not season:
         return None
-    _, from_frigo = season
+    stagione, from_frigo = season
+    frigo_format = db.formatOfLink(db.getFrigoInfoFromNumber(conn, progr)['sd_replay'])
+    if frigo_format != db.getSeasonFormat(conn, stagione):
+        return None
     if progr - 1 < from_frigo:
         return None
 
@@ -241,7 +248,7 @@ def lastFrigoCancellationPreview(db_path):
     mostrare come richiesta di conferma prima di cancellarla. Ritorna (None,
     messaggio) se non c'e' nessuna frigo da cancellare.'''
     conn = db.openDbConn(db_path)
-    progr = db.getNumberOfFrigos(conn)
+    progr = db.getLastFrigoNumber(conn)
     if not progr:
         db.closeDbConn(conn)
         return None, "Non c'è nessuna frigo da cancellare"
@@ -264,7 +271,7 @@ def cancelLastFrigo(db_path, progr):
     cancellare la frigo sbagliata se nel frattempo ne e' stata inserita una
     nuova mentre si aspettava la conferma). Ritorna None in quel caso.'''
     conn = db.openDbConn(db_path)
-    if db.getNumberOfFrigos(conn) != progr:
+    if db.getLastFrigoNumber(conn) != progr:
         db.closeDbConn(conn)
         return None
 
@@ -273,8 +280,8 @@ def cancelLastFrigo(db_path, progr):
     return "Frigo Nr <code>{}</code> cancellata, con tutto quel che c'era sopra.".format(progr)
 
 
-def frigoInfo(frigo_nr, db_path):
-    conn = db.openDbConn(db_path)
+def frigoInfo(frigo_nr, db_path, fmt='all'):
+    conn = db.openDbConn(db_path, fmt)
     frigo = db.getFrigoInfoFromNumber(conn, frigo_nr)
     wincons = db.getWinconsForFrigo(conn, frigo_nr) if frigo else []
     db.closeDbConn(conn)
@@ -323,30 +330,30 @@ def frigoInfo(frigo_nr, db_path):
     return message
 
 
-def frigoInfoRandom(db_path):
-    conn = db.openDbConn(db_path)
-    max_frigo = db.getNumberOfFrigos(conn)
+def frigoInfoRandom(db_path, fmt='champ'):
+    conn = db.openDbConn(db_path, fmt)
+    frigo_nr = db.getRandomFrigoNumber(conn)
     db.closeDbConn(conn)
 
-    if not max_frigo:
+    if not frigo_nr:
         return "se magari mi dessi una frigo non inventata"
 
-    return frigoInfo(random.randint(1, max_frigo), db_path)
+    return frigoInfo(frigo_nr, db_path, fmt)
 
 
-def frigoInfoLast(db_path):
-    conn = db.openDbConn(db_path)
-    max_frigo = db.getNumberOfFrigos(conn)
+def frigoInfoLast(db_path, fmt='champ'):
+    conn = db.openDbConn(db_path, fmt)
+    frigo_nr = db.getLatestFrigoNumber(conn)
     db.closeDbConn(conn)
 
-    if not max_frigo:
+    if not frigo_nr:
         return "se magari mi dessi una frigo non inventata"
 
-    return frigoInfo(max_frigo, db_path)
+    return frigoInfo(frigo_nr, db_path, fmt)
 
 
-def frigoInfoForMon(animale, db_path):
-    conn = db.openDbConn(db_path)
+def frigoInfoForMon(animale, db_path, fmt='champ'):
+    conn = db.openDbConn(db_path, fmt)
     mons = db.getAllMons(conn)
     top_similar = None
     top_similitude = 0
@@ -371,11 +378,11 @@ def frigoInfoForMon(animale, db_path):
     if not last_frigo_nr:
         return "che frigo vuoi vedere che è ancora un cesso"
 
-    return frigoInfo(last_frigo_nr, db_path)
+    return frigoInfo(last_frigo_nr, db_path, fmt)
 
 
-def rank_winrate(db_path, include_occasional=False):
-    conn = db.openDbConn(db_path)
+def rank_winrate(db_path, include_occasional=False, fmt='champ'):
+    conn = db.openDbConn(db_path, fmt)
     try:
         results = db.getPlayerFormResults(conn)
         total_frigos = db.getNumberOfFrigos(conn)
@@ -407,8 +414,8 @@ def rank_winrate(db_path, include_occasional=False):
     return message
 
 
-def rank_all(db_path):
-    c = db.openDbConn(db_path)
+def rank_all(db_path, fmt='all'):
+    c = db.openDbConn(db_path, fmt)
     players, wins, partecipate = db.getPlayerLeaderboard(c)
     db.closeDbConn(c)
 
@@ -438,14 +445,16 @@ def _sisoRows(players, wins, partecipate):
     )
 
 
-def rank_season(db_path):
+def rank_season(db_path, fmt=None):
     c = db.openDbConn(db_path)
     current = db.getCurrentSeason(c)
+    if current is not None:
+        db.setFormat(c, fmt or db.getSeasonFormat(c, current[0]))
     if current is None:
         db.closeDbConn(c)
         return 'Non c\'è nessuna siso in corso.'
     season, from_frigo = current
-    to_frigo = db.getNumberOfFrigos(c)
+    to_frigo = db.getLastFrigoNumber(c)
     players, wins, partecipate = db.getPlayerLeaderboard(
         c, from_frigo=from_frigo, to_frigo=to_frigo
     )
@@ -483,17 +492,18 @@ def _sisoProgressionPlot(conn, players, from_frigo, to_frigo, season_label):
     return save_path
 
 
-def sisoProgression(db_path):
+def sisoProgression(db_path, fmt=None):
     conn = db.openDbConn(db_path)
     stagione, from_frigo = db.getCurrentSeason(conn)
-    to_frigo = db.getNumberOfFrigos(conn)
+    db.setFormat(conn, fmt or db.getSeasonFormat(conn, stagione))
+    to_frigo = db.getLastFrigoNumber(conn)
     players, _, _ = db.getPlayerLeaderboard(conn, from_frigo=from_frigo, to_frigo=to_frigo)
     save_path = _sisoProgressionPlot(conn, players, from_frigo, to_frigo, stagione or 'stagione in corso')
     db.closeDbConn(conn)
     return save_path
 
 
-def sisoDetails(db_path, selector):
+def sisoDetails(db_path, selector, fmt=None):
     '''Classifica per siso. Le siso concluse includono la progressione; quella
     corrente mostra solo la classifica, per evitare un grafico incompleto.'''
     conn = db.openDbConn(db_path)
@@ -522,7 +532,8 @@ def sisoDetails(db_path, selector):
 
     name, from_frigo, season_to, winner, startdate, enddate = season
     current = season_to is None
-    to_frigo = db.getNumberOfFrigos(conn) if current else season_to
+    db.setFormat(conn, fmt or db.getSeasonFormat(conn, name))
+    to_frigo = db.getLastFrigoNumber(conn) if current else season_to
     players, wins, participated = db.getPlayerLeaderboard(
         conn, from_frigo=from_frigo, to_frigo=to_frigo
     )
@@ -544,7 +555,7 @@ def sisoDetails(db_path, selector):
                 player_wins, games, trophy
             )
 
-    if current:
+    if current or not rows:
         db.closeDbConn(conn)
         return (message, None, None), None
 
@@ -574,7 +585,11 @@ def closeSeasonPreview(db_path):
         db.closeDbConn(conn)
         return None, 'Non c\'è nessuna stagione aperta da chiudere.'
     stagione, from_frigo = current_season
-    to_frigo = db.getNumberOfFrigos(conn)
+    db.setFormat(conn, db.getSeasonFormat(conn, stagione))
+    to_frigo = db.getLatestFrigoNumber(conn)
+    if not to_frigo or to_frigo < from_frigo:
+        db.closeDbConn(conn)
+        return None, 'Non si è ancora giocata nessuna frigo in questa siso.'
     dates = db.getSeasonDates(conn, stagione)
     from_frigo_link = _frigoNumberLink(conn, from_frigo)
     to_frigo_link = _frigoNumberLink(conn, to_frigo)
@@ -593,7 +608,8 @@ def closeSeason(db_path):
         db.closeDbConn(conn)
         return None, None, None, None
     stagione, from_frigo = current_season
-    to_frigo = db.getNumberOfFrigos(conn)
+    db.setFormat(conn, db.getSeasonFormat(conn, stagione))
+    to_frigo = db.getLastFrigoNumber(conn)
 
     players, wins, partecipate = db.getPlayerLeaderboard(conn, from_frigo=from_frigo, to_frigo=to_frigo)
 
@@ -610,7 +626,7 @@ def closeSeason(db_path):
     db.closeSeason(conn, stagione, to_frigo, winner)
 
     from_frigo_link = _frigoNumberLink(conn, from_frigo)
-    to_frigo_link = _frigoNumberLink(conn, to_frigo)
+    to_frigo_link = _frigoNumberLink(conn, db.getLatestFrigoNumber(conn))
 
     date_range = _displaySeasonDates(startdate, enddate)
     if wins_before == 0:
@@ -644,7 +660,7 @@ def reopenLastSeasonPreview(db_path):
 
     stagione, from_frigo, to_frigo, winner, startdate, enddate = closed[-1]
     current = db.getCurrentSeason(conn)
-    max_frigo = db.getNumberOfFrigos(conn)
+    max_frigo = db.getLastFrigoNumber(conn)
     db.closeDbConn(conn)
 
     if current and (current[1] != to_frigo + 1 or max_frigo != to_frigo):
@@ -816,7 +832,7 @@ def _formatWinStreakMatches(matches):
     return '\n' + '\n'.join('  → {}'.format(item) for item in items)
 
 
-def winStreaks(db_path, limit=5):
+def winStreaks(db_path, limit=5, fmt='champ'):
     '''Top `limit` win streak di sempre (su tutta la storia, non solo la
     stagione in corso), con i link ai replay delle frigo che compongono
     ogni streak. Possono comparire più streak dello stesso giocatore.
@@ -825,9 +841,9 @@ def winStreaks(db_path, limit=5):
         casone = random.randint(2401, 10249)
         return f"se vabbeh {casone}mila"
     limit = max(3, min(10, limit))
-    conn = db.openDbConn(db_path)
+    conn = db.openDbConn(db_path, fmt)
     players = db.getAllPlayers(conn)
-    max_frigo = db.getNumberOfFrigos(conn)
+    max_frigo = db.getLastFrigoNumber(conn)
     p1, p2, p3, p4, winners, _, progr, replay_link = db.getFrigoFromTo(conn, 1, max_frigo)
     db.closeDbConn(conn)
 
@@ -880,7 +896,7 @@ def winStreaks(db_path, limit=5):
     return message
 
 
-def loseStreaks(db_path, limit=5):
+def loseStreaks(db_path, limit=5, fmt='champ'):
     '''Top `limit` lose streak di sempre (su tutta la storia, non solo la
     stagione in corso). A differenza di winStreaks, non vengono mostrati i
     link ai replay: solo il numero di frigo perse di fila. Possono comparire
@@ -889,9 +905,9 @@ def loseStreaks(db_path, limit=5):
         casone = random.randint(2401, 10249)
         return f"se vabbeh {casone}mila"
     limit = max(3, min(10, limit))
-    conn = db.openDbConn(db_path)
+    conn = db.openDbConn(db_path, fmt)
     players = db.getAllPlayers(conn)
-    max_frigo = db.getNumberOfFrigos(conn)
+    max_frigo = db.getLastFrigoNumber(conn)
     p1, p2, p3, p4, winners, _, progr, _ = db.getFrigoFromTo(conn, 1, max_frigo)
     db.closeDbConn(conn)
 
@@ -1028,9 +1044,12 @@ def _seasonInsights(conn, players, wins, partecipate, from_frigo, to_frigo):
     return message
 
 
-def rank_pkmn(db_path, limit=5):
-    c = db.openDbConn(db_path)
+def rank_pkmn(db_path, limit=5, fmt='champ'):
+    c = db.openDbConn(db_path, fmt)
     pk, wins = db.getLeaderboardPkmn(c)
+    if not pk:
+        db.closeDbConn(c)
+        return NO_FRIGOS
     message = 'Classifica Animali\n\n-'
 
     actual_wins = wins[0] + 1
@@ -1052,8 +1071,8 @@ def rank_pkmn(db_path, limit=5):
     return message
 
 
-def rank_week(db_path):
-    c = db.openDbConn(db_path)
+def rank_week(db_path, fmt='champ'):
+    c = db.openDbConn(db_path, fmt)
     w = db.getActualWeek(c)
     players, vinte, partecipate = db.getPlayerLeaderboard(c, week=w)
     db.closeDbConn(c)
@@ -1074,7 +1093,7 @@ def rank_week(db_path):
 
 
 def run_query(query, db_path):
-    c = db.openDbConn(db_path)
+    c = db.openDbConn(db_path, None)
     try:
         db.run_custom_query(c, query)
         db.closeDbConn(c)
@@ -1084,10 +1103,12 @@ def run_query(query, db_path):
         return False
 
 
-def global_score(path):
-    conn = db.openDbConn(path)
+def global_score(path, fmt='champ'):
+    conn = db.openDbConn(path, fmt)
     players, vinte, partecipate = db.getPlayerLeaderboard(conn, only_from_reg=True)
     db.closeDbConn(conn)
+    if not players:
+        return NO_FRIGOS
     scores = []
     message = 'Classifica per score [MarvPondWR]\nPunteggio calcolato su <code>{}</code> f\n'.format(sum(vinte))
     for i in range(len(players)):
@@ -1117,8 +1138,8 @@ def global_score(path):
     return message
 
 
-def swingRanking(db_path):
-    conn = db.openDbConn(db_path)
+def swingRanking(db_path, fmt='champ'):
+    conn = db.openDbConn(db_path, fmt)
     total_frigos = db.getNumberOfFrigos(conn)
     players = db.getAllPlayers(conn)
     results = []
@@ -1147,8 +1168,8 @@ def swingRanking(db_path):
     return message
 
 
-def svergiconvertersRanking(db_path):
-    conn = db.openDbConn(db_path)
+def svergiconvertersRanking(db_path, fmt='champ'):
+    conn = db.openDbConn(db_path, fmt)
     players = db.getAllPlayers(conn)
     results = []
     total_frigos = db.getNumberOfFrigos(conn)
@@ -1181,8 +1202,8 @@ def svergiconvertersRanking(db_path):
     return message
 
 
-def svergitryersRanking(db_path):
-    conn = db.openDbConn(db_path)
+def svergitryersRanking(db_path, fmt='champ'):
+    conn = db.openDbConn(db_path, fmt)
     players = db.getAllPlayers(conn)
     results = []
     total_frigos = db.getNumberOfFrigos(conn)
@@ -1216,7 +1237,7 @@ def svergitryersRanking(db_path):
     return message
 
 
-def edginessRanking(db_path):
+def edginessRanking(db_path, fmt='champ'):
     '''Edginess Ranking: quanto un giocatore la tira lunga scegliendo wincon
     fuori dal coro. Per ogni wincon (spawns.winconato=1) di un giocatore:
       - se al momento del tentativo l'animale era un "cesso" (mai vinto prima),
@@ -1230,7 +1251,7 @@ def edginessRanking(db_path):
         con il bonus cesso).
     Il punteggio totale è renormalizzato sul numero di frigo giocate (serve un
     minimo di almeno il 2% delle frigo registrate per entrare in classifica).'''
-    conn = db.openDbConn(db_path)
+    conn = db.openDbConn(db_path, fmt)
 
     popularity = {}
     max_popularity = 0
@@ -1245,7 +1266,7 @@ def edginessRanking(db_path):
     for p in players:
         _, winners_whenPlayed = db.getPlayerInfo(conn, p)
         games = len(winners_whenPlayed)
-        if games < total_frigos * 0.02:
+        if not games or games < total_frigos * 0.02:
             continue
 
         cesso_tentativi, _ = db.getCessiWinconByPlayer(conn, p)
@@ -1277,8 +1298,8 @@ def edginessRanking(db_path):
     return message
 
 
-def shinyStats(player, db_path):
-    conn = db.openDbConn(db_path)
+def shinyStats(player, db_path, fmt='champ'):
+    conn = db.openDbConn(db_path, fmt)
     top_player = None
     top_similarity = 0
     for candidate in db.getAllPlayers(conn):
@@ -1310,8 +1331,8 @@ def shinyStats(player, db_path):
     return message
 
 
-def shinyWins(db_path):
-    conn = db.openDbConn(db_path)
+def shinyWins(db_path, fmt='champ'):
+    conn = db.openDbConn(db_path, fmt)
     wins = db.getShinyWins(conn)
     db.closeDbConn(conn)
     if not wins:
@@ -1326,9 +1347,9 @@ def shinyWins(db_path):
     return message
 
 
-def spawnRanking(animale, db_path, min_games=0):
+def spawnRanking(animale, db_path, min_games=0, fmt='champ'):
     '''Top 3 giocatori per numero di spawn e percentuale, con filtro opzionale sulle frigo giocate.'''
-    conn = db.openDbConn(db_path)
+    conn = db.openDbConn(db_path, fmt)
     top_pokemon = None
     top_similarity = 0
     for candidate in db.getAllMons(conn):
@@ -1379,9 +1400,9 @@ def spawnRanking(animale, db_path, min_games=0):
     return message.rstrip()
 
 
-def coppia(player, pokemon, db_path):
-    conn = db.openDbConn(db_path)
-    conn = db.openDbConn(db_path)
+def coppia(player, pokemon, db_path, fmt='champ'):
+    conn = db.openDbConn(db_path, fmt)
+    conn = db.openDbConn(db_path, fmt)
 
     top_player = None
     top_player_similarity = 0
@@ -1450,8 +1471,8 @@ def coppia(player, pokemon, db_path):
     return message
 
 
-def wins_animale(animale, path):
-    conn = db.openDbConn(path)
+def wins_animale(animale, path, fmt='champ'):
+    conn = db.openDbConn(path, fmt)
     mons = db.getAllMons(conn)
     top_similar = None
     top_similitude = 0
@@ -1530,8 +1551,8 @@ def _formatRank(value, all_values):
     return ' [{}{}]'.format(medal, label)
 
 
-def playerCard(player, db_path):
-    conn = db.openDbConn(db_path)
+def playerCard(player, db_path, fmt='champ'):
+    conn = db.openDbConn(db_path, fmt)
     players = db.getAllPlayers(conn)
     top_similar = None
     top_similitude = 0
@@ -1546,6 +1567,9 @@ def playerCard(player, db_path):
         return "non conosco questo {}".format(player)
 
     total_frigos_from_reg = db.getNumberOfFrigos(conn, from_reg=True)
+    if not db.getPlayerInfo(conn, top_similar)[1]:
+        db.closeDbConn(conn)
+        return '{} non ha ancora giocato nessuna frigo qui'.format(top_similar)
 
     all_wins = []
     all_winrates = []
@@ -1616,7 +1640,7 @@ def playerCard(player, db_path):
             winrate_variability['mean_wr'], winrate_variability['true_stdev']
         )
 
-    message = message + '\nDistinto al <code>{0:.1f}%</code>'.format(num_distinct_pk * 100 / num_wins)
+    message = message + '\nDistinto al <code>{0:.1f}%</code>'.format(num_distinct_pk * 100 / num_wins if num_wins else 0)
     message = message + ' con <code>{}</code> distinti animali\n'.format(num_distinct_pk)
     message = message + 'Animali Unici: <code>{}</code>{}\n'.format(
         len(animali_unici), player_rank(len(animali_unici), all_animali_unici)
@@ -1650,7 +1674,7 @@ def playerCard(player, db_path):
     pk, cnts = db.getMostPokeWinnerByPlayer(conn, top_similar)
     db.closeDbConn(conn)
 
-    cnt_i = cnts[0]
+    cnt_i = cnts[0] if cnts else 0
     message = message + "\nAmici Vincenti:\n\t\t[<code>{}</code>]: ".format(cnt_i)
 
     for i in range(len(pk)):
@@ -1672,8 +1696,8 @@ def playerCard(player, db_path):
     return message
 
 
-def pokewinners(player, db_path):
-    conn = db.openDbConn(db_path)
+def pokewinners(player, db_path, fmt='champ'):
+    conn = db.openDbConn(db_path, fmt)
     players = db.getAllPlayers(conn)
     top_similar = None
     top_similitude = 0
@@ -1707,8 +1731,8 @@ def pokewinners(player, db_path):
     return message
 
 
-def predilette(player, db_path, limit=10):
-    conn = db.openDbConn(db_path)
+def predilette(player, db_path, limit=10, fmt='champ'):
+    conn = db.openDbConn(db_path, fmt)
     players = db.getAllPlayers(conn)
     top_similar = None
     top_similitude = 0
@@ -1745,8 +1769,8 @@ def predilette(player, db_path, limit=10):
     return message
 
 
-def affettive(player, db_path, limit=10):
-    conn = db.openDbConn(db_path)
+def affettive(player, db_path, limit=10, fmt='champ'):
+    conn = db.openDbConn(db_path, fmt)
     players = db.getAllPlayers(conn)
     top_similar = None
     top_similitude = 0
@@ -1783,8 +1807,8 @@ def affettive(player, db_path, limit=10):
         )
     return message
 
-def secchezza(player, db_path):
-    conn = db.openDbConn(db_path)
+def secchezza(player, db_path, fmt='champ'):
+    conn = db.openDbConn(db_path, fmt)
     players = db.getAllPlayers(conn)
     top_similar = None
     top_similitude = 0
@@ -1804,8 +1828,10 @@ def secchezza(player, db_path):
     if not last:
         return 'non gioca da indefinite frigo'
     else:
-        notgame = db.getNumberOfFrigos(conn) - db.getLastPartecipiedFrigo(conn, top_similar)
-    if secchezza == 0:
+        notgame = db.getNumberOfFrigosAfter(conn, last)
+    if not db.getPlayerInfo(conn, top_similar)[0]:
+        message = '{} non ha ancora mai vinto in <code>{}</code> frigo giocate\n'.format(top_similar, secchezza)
+    elif secchezza == 0:
         message = "il porco ha vinto l'ultima frigo che ha giocato\n"
     else:
         message = '{} non vince da <code>{}</code> frigo giocate\n'.format(top_similar, secchezza)
@@ -1830,13 +1856,17 @@ def tagger(db_path):
     return message + 'frigo'
 
 
-def frigoFrequency(db_path, n_weeks=None):
-    conn = db.openDbConn(db_path)
+def frigoFrequency(db_path, n_weeks=None, fmt='champ'):
+    conn = db.openDbConn(db_path, fmt)
     w, f = db.getNumberOfFrigoPerWeek(conn)
     current_week = db.getActualWeek(conn)
     week_start_dates = db.getWeekStartDates(conn)
     week_durations = db.getWeekDurations(conn)
     db.closeDbConn(conn)
+    # niente date/durate di settimane precedenti alla prima giocata nel formato
+    first_week = min(w, default=current_week)
+    week_start_dates = [row for row in week_start_dates if row[0] >= first_week]
+    week_durations = [row for row in week_durations if row[0] >= first_week]
     save_path = r'frequenza.png'
     graph.save_hist(
         w, f, save_path, current_week=current_week,
@@ -1846,10 +1876,10 @@ def frigoFrequency(db_path, n_weeks=None):
     return save_path
 
 
-def frigoDailyFrequency(db_path, n_days=7):
+def frigoDailyFrequency(db_path, n_days=7, fmt='champ'):
     today = datetime.now().date()
     start_date = today - timedelta(days=n_days - 1)
-    conn = db.openDbConn(db_path)
+    conn = db.openDbConn(db_path, fmt)
     rows = db.getNumberOfFrigoPerDay(conn, start_date)
     db.closeDbConn(conn)
 
@@ -1864,10 +1894,11 @@ def frigoDailyFrequency(db_path, n_days=7):
     return save_path
 
 
-def closeWeek(db_path):
+def closeWeek(db_path, fmt=None):
     conn = db.openDbConn(db_path)
     data_today = datetime.now().strftime('%d/%m/%y')
     actual_w = db.getActualWeek(conn)
+    db.setFormat(conn, fmt or db.getWeekFormat(conn, actual_w))
     dt_start_actual_week,x=db.getWeekInfo(conn,actual_w)
 
     # durata week in giorni
@@ -1875,6 +1906,11 @@ def closeWeek(db_path):
 
 
     db.closeweek(conn, actual_w, data_today)
+
+    if not db.getPlayerLeaderboard(conn, week=actual_w)[0]:
+        db.newweek(conn, actual_w + 1, data_today)
+        db.closeDbConn(conn)
+        return '🔴 Chiusa settimana <code>{}</code>: non si è frigato, niente califfo'.format(actual_w)
 
     # Count unicums before the transition: closeweek marks the old week ended,
     # but does not itself change match history, so compare against state before
@@ -1953,22 +1989,20 @@ def closeWeek(db_path):
         message = message + '🔞 Nessun cesso è stato sverginato\n\n'
 
     message = message + '🧊 La settimana è durata <code>{}</code> giorni e si è frigato per un ammontare complessivo di <code>{}</code> frigo, '.format(durata_giorni,sum(vinte))
-    f_per_day=sum(vinte)/durata_giorni
+    f_per_day=sum(vinte)/max(durata_giorni, 1)
     message = message + 'per una media {} '.format(joks.commentoMedia(f_per_day))
     message = message + 'di <code>{0:.2f}</code> frigo al giorno\n\n'.format(f_per_day)
-    w, f = db.getNumberOfFrigoPerWeek(conn)
-
+    # il confronto sul ritmo di gioco conta tutte le frigo, di qualunque formato
     start_date_week_prec,end_date_week_prec=db.getWeekInfo(conn,actual_w-1)
     durata_giorni_week_prec =  (datetime.strptime(end_date_week_prec, "%d/%m/%y") - datetime.strptime(start_date_week_prec, "%d/%m/%y")).days
-    p_week_prec, vinte_week_prec, part_week_prec = db.getPlayerLeaderboard(conn, week=actual_w-1)
-    f_per_day_prec = sum(vinte_week_prec) / durata_giorni_week_prec
+    f_per_day_prec = db.getNumberOfFrigosAllFormatsAtWeek(conn, actual_w-1) / max(durata_giorni_week_prec, 1)
 
     differenziale = (f_per_day - f_per_day_prec)
     if differenziale>=0:
         message = message + '📊+<code>{0:.2f}</code> frigo al giorno '.format(differenziale)
     else:
         message = message + '📊<code>{0:.2f}</code> frigo al giorno '.format(differenziale)
-    message = message + 'rispetto a settimana <code>{}</code>\n\n'.format(w[-2])
+    message = message + 'rispetto a settimana <code>{}</code>\n\n'.format(actual_w - 1)
     message = message + '👟 Maggior contribuente: {} (<code>{}</code>)'.format(players[partecipate.index(max(partecipate))],
                                                                       max(partecipate))
 
@@ -1979,8 +2013,8 @@ def closeWeek(db_path):
     return message
 
 
-def LadronePlayer(player, db_path):
-    conn = db.openDbConn(db_path)
+def LadronePlayer(player, db_path, fmt='champ'):
+    conn = db.openDbConn(db_path, fmt)
     players = db.getAllPlayers(conn)
     top_similar = None
     top_similarity = 0
@@ -2011,9 +2045,9 @@ def LadronePlayer(player, db_path):
     return message
 
 
-def LadratoPlayer(player, db_path):
+def LadratoPlayer(player, db_path, fmt='champ'):
     """List a player's Pokémon that were once unicum and who stole each one."""
-    conn = db.openDbConn(db_path)
+    conn = db.openDbConn(db_path, fmt)
     players = db.getAllPlayers(conn)
     top_similar = None
     top_similarity = 0
@@ -2044,8 +2078,8 @@ def LadratoPlayer(player, db_path):
     return message
 
 
-def LadderLadrismo(db_path):
-    conn = db.openDbConn(db_path)
+def LadderLadrismo(db_path, fmt='champ'):
+    conn = db.openDbConn(db_path, fmt)
     results = db.getStolenUnicumCounts(conn)
     db.closeDbConn(conn)
 
@@ -2064,8 +2098,8 @@ def LadderLadrismo(db_path):
     return message
 
 
-def LadderUnici(db_path):
-    c = db.openDbConn(db_path)
+def LadderUnici(db_path, fmt='champ'):
+    c = db.openDbConn(db_path, fmt)
 
     players, unici = db.UnicumLadder(c)
     db.closeDbConn(c)
@@ -2085,8 +2119,8 @@ def LadderUnici(db_path):
     return message
 
 
-def SverginatiPlayer(player, db_path):
-    conn = db.openDbConn(db_path)
+def SverginatiPlayer(player, db_path, fmt='champ'):
+    conn = db.openDbConn(db_path, fmt)
     players = db.getAllPlayers(conn)
     top_similar = None
     top_similitude = 0
@@ -2133,9 +2167,9 @@ def SverginatiPlayer(player, db_path):
     return message
 
 
-def UniciPlayer(player, db_path):
-    c = db.openDbConn(db_path)
-    c = db.openDbConn(db_path)
+def UniciPlayer(player, db_path, fmt='champ'):
+    c = db.openDbConn(db_path, fmt)
+    c = db.openDbConn(db_path, fmt)
     players = db.getAllPlayers(c)
     top_similar = None
     top_similitude = 0
@@ -2165,8 +2199,8 @@ def UniciPlayer(player, db_path):
     return message
 
 
-def ListOfCessi(db_path):
-    c = db.openDbConn(db_path)
+def ListOfCessi(db_path, fmt='champ'):
+    c = db.openDbConn(db_path, fmt)
     cess = db.getNonVincenti(c)
 
     message = 'Animali che non hanno mai vinto una frigo\nTotale: <code>{}</code>\n\n'.format(len(cess))
@@ -2175,12 +2209,12 @@ def ListOfCessi(db_path):
     return message
 
 
-def WinrateAnimali(db_path):
-    c = db.openDbConn(db_path)
+def WinrateAnimali(db_path, fmt='champ'):
+    c = db.openDbConn(db_path, fmt)
     animali, spawns, wins = db.getPokemonWinsPerSpawns(c)
     message = 'Classifica animali per winrate (campione di <code>{}</code> f)\n'.format(sum(wins))
 
-    top10 = list(range(10))
+    top10 = list(range(min(10, len(animali))))
     name_width = max((len(animali[i]) for i in top10), default=0)
     wins_width = max((len(str(wins[i])) for i in top10), default=1)
     spawns_width = max((len(str(spawns[i])) for i in top10), default=1)
@@ -2196,8 +2230,8 @@ def WinrateAnimali(db_path):
     return message
 
 
-def form(db_path, selector=None, window=30):
-    conn = db.openDbConn(db_path)
+def form(db_path, selector=None, window=30, fmt='champ'):
+    conn = db.openDbConn(db_path, fmt)
     results = db.getPlayerFormResults(conn)
     latest_frigo_numbers = db.getLatestFrigoNumbers(conn)
     eligible_players = {
@@ -2261,8 +2295,8 @@ def form(db_path, selector=None, window=30):
     return message
 
 
-def desaparecidos(db_path, limit=10, player=None):
-    c = db.openDbConn(db_path)
+def desaparecidos(db_path, limit=10, player=None, fmt='champ'):
+    c = db.openDbConn(db_path, fmt)
     selected_player = None
     if player:
         players = db.getAllPlayers(c)
@@ -2296,11 +2330,11 @@ def desaparecidos(db_path, limit=10, player=None):
     return message
 
 
-def topWincons(db_path, limit=10):
+def topWincons(db_path, limit=10, fmt='champ'):
     if limit >= 50:
         return 'Ma quanti cazzo ne vuoi'
 
-    c = db.openDbConn(db_path)
+    c = db.openDbConn(db_path, fmt)
     top = db.getTopWinconedMons(c, limit)
     db.closeDbConn(c)
 
@@ -2319,9 +2353,38 @@ def topWincons(db_path, limit=10):
     return message
 
 
-def calippi(db_path):
+def sisoHallOfFame(db_path, fmt=None):
+    conn = db.openDbConn(db_path)
+    seasons = db.getSeasonsWithDates(conn)
+    if fmt not in (None, 'all'):
+        seasons = [row for row in seasons if db.getSeasonFormat(conn, row[0]) == fmt]
+    db.closeDbConn(conn)
+
+    titles = {}
+    for season, _, to_frigo, winner, _, _ in seasons:
+        if to_frigo is not None and winner:
+            titles.setdefault(winner, []).append(season)
+
+    if not titles:
+        return "Non è ancora stata chiusa nessuna siso."
+
+    ranking = sorted(titles.items(), key=lambda item: (-len(item[1]), item[1][0].casefold()))
+    message = "Albo d'oro siso\n\n"
+    rank_width = len(str(len(ranking)))
+    name_width = max(len(player) for player, _ in ranking)
+    count_width = max(len(str(len(won_seasons))) for _, won_seasons in ranking)
+
+    for rank, (player, won_seasons) in enumerate(ranking, 1):
+        message += '<code>{:>{}}) {:<{}} {:>{}}</code> — {}\n'.format(
+            rank, rank_width, html.escape(player), name_width, len(won_seasons), count_width,
+            ', '.join(html.escape(season) for season in won_seasons)
+        )
+    return message
+
+
+def calippi(db_path, fmt=None):
     c = db.openDbConn(db_path)
-    califfi = db.getCaliffi(c)
+    califfi = db.getCaliffi(c, None if fmt in (None, 'all') else db.getWeeksWithFormat(c, fmt))
     message = "Albo d'oro califfi\n\n"
 
     rank_width = len(str(len(califfi)))
