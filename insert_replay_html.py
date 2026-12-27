@@ -69,7 +69,7 @@ def main():
     result = worker.insertResult(args.db, link, parsed=parsed)
     if result[0] is None:
         sys.exit('Replay non valido: il link deve contenere "replay" e "freeforallrandombattle"')
-    if len(result) == 2:  # early return: duplicato o nick non registrato
+    if result[1:] == (None, None, None) and not result[0].startswith('Inserita'):  # early return: duplicato o nick non registrato
         sys.exit(_strip_tags(result[0]))
     for part in result:
         if part:

@@ -1,17 +1,66 @@
+import os
 import sqlite3
 import polars
 from datetime import datetime, timedelta
 
 
-def openDbConn(dbpath):
+def openDbConn(dbpath, fmt='all'):
+    '''Apre il db. `fmt` ('sv', 'champ' o 'all') limita tutte le letture a quella
+    era (vedi setFormat); None non crea nessuna vista (per query raw).'''
     conn = sqlite3.connect(dbpath)
-    ensureStatsCacheSchema(conn)
+    _backupBeforeFormatMigration(conn, dbpath)
     ensureFrigosSchema(conn)
+    ensureSpawnsSchema(conn)
+    ensureStatsCacheSchema(conn)
     ensureSeasonDatesSchema(conn)
     ensureCommandLogSchema(conn)
-    ensureSpawnsSchema(conn)
     conn.commit()
+    if fmt:
+        setFormat(conn, fmt)
     return conn
+
+
+FORMATS = ('sv', 'champ', 'all')
+# tabelle con una riga per frigo (colonna `frigo`), filtrate tramite frigos.format
+_PER_FRIGO_TABLES = ('spawns', 'player_move_stats', 'player_event_stats')
+# cache statistiche, tenute separatamente per ogni scope (colonna `scope`)
+_CACHE_TABLES = ('mon_first_win', 'player_cesso_stats', 'player_weekly_stats')
+
+
+def setFormat(conn, fmt):
+    '''Crea delle viste temporanee con lo stesso nome delle tabelle, che SQLite
+    risolve prima di quelle vere: cosi' ogni SELECT vede solo le frigo di `fmt`
+    senza doverlo specificare query per query. Le scritture devono quindi usare
+    il nome qualificato main.<tabella>.'''
+    if fmt not in FORMATS:
+        raise ValueError('formato sconosciuto: {}'.format(fmt))
+    for table in ('frigos',) + _PER_FRIGO_TABLES + _CACHE_TABLES:
+        conn.execute('DROP VIEW IF EXISTS temp.{}'.format(table))
+    if fmt != 'all':
+        conn.execute("CREATE TEMP VIEW frigos AS SELECT * FROM main.frigos WHERE format='{}'".format(fmt))
+        for table in _PER_FRIGO_TABLES:
+            conn.execute("CREATE TEMP VIEW {t} AS SELECT * FROM main.{t} WHERE frigo IN "
+                         "(SELECT progr FROM main.frigos WHERE format='{f}')".format(t=table, f=fmt))
+    for table in _CACHE_TABLES:
+        conn.execute("CREATE TEMP VIEW {t} AS SELECT * FROM main.{t} WHERE scope='{f}'".format(t=table, f=fmt))
+
+
+def formatOfLink(replay_link):
+    return 'champ' if replay_link and 'gen9champions' in replay_link else 'sv'
+
+
+def _columns(conn, table):
+    return [row[1] for row in conn.execute("PRAGMA main.table_info({})".format(table))]
+
+
+def _backupBeforeFormatMigration(conn, dbpath):
+    '''Copia di sicurezza del db prima di introdurre le colonne/cache per formato.'''
+    cols = _columns(conn, 'frigos')
+    backup_path = dbpath + '.pre-champ.bak'
+    if cols and 'format' not in cols and not os.path.exists(backup_path):
+        backup = sqlite3.connect(backup_path)
+        conn.backup(backup)
+        backup.close()
 
 
 def syncTgHandles(conn, csv_path):
@@ -58,6 +107,8 @@ def ensureFrigosSchema(conn):
         conn.execute("ALTER TABLE frigos ADD COLUMN end_time INTEGER")
     if 'duration' not in cols:
         conn.execute("ALTER TABLE frigos ADD COLUMN duration TEXT")
+    if 'format' not in cols:
+        conn.execute("ALTER TABLE frigos ADD COLUMN format TEXT NOT NULL DEFAULT 'sv'")
 
 
 def ensureSpawnsSchema(conn):
@@ -73,23 +124,33 @@ def closeDbConn(conn):
 
 def ensureStatsCacheSchema(conn):
     '''Crea (se assenti) le tabelle di cache usate per svergiconverters/svergitryers/
-    swingscore, cosi' non serve una migrazione separata su ogni frigo.db esistente.'''
+    swingscore, cosi' non serve una migrazione separata su ogni frigo.db esistente.
+    Le cache senza colonna `scope` (precedenti a Champions) vengono ricreate.'''
+    outdated = 'scope' not in _columns(conn, 'mon_first_win')
+    if outdated:
+        for table in _CACHE_TABLES:
+            conn.execute('DROP TABLE IF EXISTS main.{}'.format(table))
     conn.execute('''CREATE TABLE IF NOT EXISTS mon_first_win (
-        mon TEXT PRIMARY KEY,
-        first_win_progr INTEGER NOT NULL
+        scope TEXT NOT NULL,
+        mon TEXT NOT NULL,
+        first_win_progr INTEGER NOT NULL,
+        PRIMARY KEY (scope, mon)
     )''')
     conn.execute('''CREATE TABLE IF NOT EXISTS player_cesso_stats (
-        player TEXT PRIMARY KEY,
+        scope TEXT NOT NULL,
+        player TEXT NOT NULL,
         tentativi INTEGER NOT NULL DEFAULT 0,
         vinte INTEGER NOT NULL DEFAULT 0,
-        cessi_spawnati INTEGER NOT NULL DEFAULT 0
+        cessi_spawnati INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (scope, player)
     )''')
     conn.execute('''CREATE TABLE IF NOT EXISTS player_weekly_stats (
+        scope TEXT NOT NULL,
         player TEXT NOT NULL,
         week INTEGER NOT NULL,
         games INTEGER NOT NULL DEFAULT 0,
         wins INTEGER NOT NULL DEFAULT 0,
-        PRIMARY KEY (player, week)
+        PRIMARY KEY (scope, player, week)
     )''')
     conn.execute('''CREATE TABLE IF NOT EXISTS player_move_stats (
         frigo INTEGER NOT NULL,
@@ -111,6 +172,8 @@ def ensureStatsCacheSchema(conn):
         opp INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (frigo, player, key)
     )''')
+    if outdated:
+        rebuildStatsCache(conn)
 
 
 MOVE_STAT_COLS = ('moves', 'protect', 'recovery', 'dmg_hits', 'crits', 'gunk_uses', 'gunk_miss')
@@ -120,7 +183,7 @@ def insertMoveStats(conn, frigo, player, ms):
     '''Salva (o sostituisce) le statistiche mosse di un giocatore in una frigo.
     ms e' il dict di replay_reader.parse_move_stats per quel seat.'''
     conn.execute(
-        'INSERT OR REPLACE INTO player_move_stats (frigo, player, {}) VALUES (?, ?, {})'.format(
+        'INSERT OR REPLACE INTO main.player_move_stats (frigo, player, {}) VALUES (?, ?, {})'.format(
             ', '.join(MOVE_STAT_COLS), ', '.join('?' * len(MOVE_STAT_COLS))),
         (frigo, player) + tuple(ms[k] for k in MOVE_STAT_COLS))
 
@@ -129,9 +192,9 @@ def insertEventStats(conn, frigo, player, events):
     '''Salva (o sostituisce) le statistiche evento di un giocatore in una frigo.
     events: {chiave: [n, opp]} da replay_reader.parse_event_stats
     (con le chiavi target_pX gia' risolte da resolve_target_keys).'''
-    conn.execute('DELETE FROM player_event_stats WHERE frigo=? AND player=?', (frigo, player))
+    conn.execute('DELETE FROM main.player_event_stats WHERE frigo=? AND player=?', (frigo, player))
     conn.executemany(
-        'INSERT INTO player_event_stats (frigo, player, key, n, opp) VALUES (?, ?, ?, ?, ?)',
+        'INSERT INTO main.player_event_stats (frigo, player, key, n, opp) VALUES (?, ?, ?, ?, ?)',
         [(frigo, player, k, v[0], v[1]) for k, v in events.items()])
 
 
@@ -181,6 +244,8 @@ def ensureSeasonDatesSchema(conn):
         conn.execute("ALTER TABLE stagioni ADD COLUMN startdate TEXT")
     if 'enddate' not in cols:
         conn.execute("ALTER TABLE stagioni ADD COLUMN enddate TEXT")
+    if 'format' not in cols:
+        conn.execute("ALTER TABLE stagioni ADD COLUMN format TEXT NOT NULL DEFAULT 'sv'")
 
     # Backfill NULL legacy boundaries once when adding these columns.
     if not migration_needed:
@@ -241,51 +306,59 @@ def updateStatsCacheForFrigo(conn, progr, week, participants, spawns, winner, po
     (rebuildStatsCache si appoggia alla stessa assunzione).
     '''
     cur = conn.cursor()
+    fmt = cur.execute("SELECT format FROM main.frigos WHERE progr=?", (progr,)).fetchone()[0]
+    for scope in (fmt, 'all'):
+        if known_first_wins is None:
+            first_wins = {row[0] for row in cur.execute(
+                "SELECT mon FROM main.mon_first_win WHERE scope=?", (scope,))}
+        else:
+            first_wins = known_first_wins.setdefault(scope, set())
+        _updateStatsCacheScope(cur, scope, progr, week, participants, spawns, winner, pokewinner, first_wins)
 
-    if known_first_wins is None:
-        known_first_wins = {row[0] for row in cur.execute("SELECT mon FROM mon_first_win")}
+    if commit:
+        conn.commit()
+
+
+def _updateStatsCacheScope(cur, scope, progr, week, participants, spawns, winner, pokewinner, first_wins):
     cessi_players = set()
     for spawn_row in spawns:
         player, mon, winconato = spawn_row[:3]
-        is_cesso = mon not in known_first_wins
+        is_cesso = mon not in first_wins
         if is_cesso:
             cessi_players.add(player)
 
         if winconato and is_cesso:
             vinto = 1 if (winner == player and pokewinner == mon) else 0
             cur.execute('''
-                INSERT INTO player_cesso_stats (player, tentativi, vinte, cessi_spawnati)
-                VALUES (?, 1, ?, 0)
-                ON CONFLICT(player) DO UPDATE SET
+                INSERT INTO main.player_cesso_stats (scope, player, tentativi, vinte, cessi_spawnati)
+                VALUES (?, ?, 1, ?, 0)
+                ON CONFLICT(scope, player) DO UPDATE SET
                     tentativi = tentativi + 1,
                     vinte = vinte + excluded.vinte
-            ''', (player, vinto))
+            ''', (scope, player, vinto))
 
     for player in cessi_players:
         cur.execute('''
-            INSERT INTO player_cesso_stats (player, tentativi, vinte, cessi_spawnati)
-            VALUES (?, 0, 0, 1)
-            ON CONFLICT(player) DO UPDATE SET
+            INSERT INTO main.player_cesso_stats (scope, player, tentativi, vinte, cessi_spawnati)
+            VALUES (?, ?, 0, 0, 1)
+            ON CONFLICT(scope, player) DO UPDATE SET
                 cessi_spawnati = cessi_spawnati + 1
-        ''', (player,))
+        ''', (scope, player))
 
-    if pokewinner not in known_first_wins:
-        cur.execute("INSERT INTO mon_first_win (mon, first_win_progr) VALUES (?, ?)",
-                    (pokewinner, progr))
-        known_first_wins.add(pokewinner)
+    if pokewinner not in first_wins:
+        cur.execute("INSERT INTO main.mon_first_win (scope, mon, first_win_progr) VALUES (?, ?, ?)",
+                    (scope, pokewinner, progr))
+        first_wins.add(pokewinner)
 
     for player in set(participants):
         vinta = 1 if player == winner else 0
         cur.execute('''
-            INSERT INTO player_weekly_stats (player, week, games, wins)
-            VALUES (?, ?, 1, ?)
-            ON CONFLICT(player, week) DO UPDATE SET
+            INSERT INTO main.player_weekly_stats (scope, player, week, games, wins)
+            VALUES (?, ?, ?, 1, ?)
+            ON CONFLICT(scope, player, week) DO UPDATE SET
                 games = games + 1,
                 wins = wins + excluded.wins
-        ''', (player, week, vinta))
-
-    if commit:
-        conn.commit()
+        ''', (scope, player, week, vinta))
 
 
 def rebuildStatsCache(conn):
@@ -295,22 +368,21 @@ def rebuildStatsCache(conn):
     (es. backfill_winconato.py), altrimenti la cache incrementale andrebbe fuori
     sync con quanto effettivamente successo in quelle frigo.'''
     cur = conn.cursor()
-    cur.execute("DELETE FROM mon_first_win")
-    cur.execute("DELETE FROM player_cesso_stats")
-    cur.execute("DELETE FROM player_weekly_stats")
-    conn.commit()
+    for table in _CACHE_TABLES:
+        cur.execute("DELETE FROM main.{}".format(table))
+
+    spawns_by_frigo = {}
+    for frigo, player, spawn, winconato in cur.execute(
+            "SELECT frigo, player, spawn, winconato FROM main.spawns"):
+        spawns_by_frigo.setdefault(frigo, []).append((player, spawn, bool(winconato)))
 
     cur.execute('''SELECT progr, week, player1, player2, player3, player4, winner, pokewinner
-        FROM frigos ORDER BY progr''')
-    frigo_rows = cur.fetchall()
-    known_first_wins = set()
-
-    for progr, week, p1, p2, p3, p4, winner, pokewinner in frigo_rows:
+        FROM main.frigos ORDER BY progr''')
+    known_first_wins = {}
+    for progr, week, p1, p2, p3, p4, winner, pokewinner in cur.fetchall():
         participants = [p for p in (p1, p2, p3, p4) if p is not None]
-        cur.execute("SELECT player, spawn, winconato FROM spawns WHERE frigo=?", (progr,))
-        spawns = [(r[0], r[1], bool(r[2])) for r in cur.fetchall()]
-        updateStatsCacheForFrigo(conn, progr, week, participants, spawns, winner, pokewinner,
-                                  commit=False, known_first_wins=known_first_wins)
+        updateStatsCacheForFrigo(conn, progr, week, participants, spawns_by_frigo.get(progr, []),
+                                  winner, pokewinner, commit=False, known_first_wins=known_first_wins)
     conn.commit()
 
 
@@ -318,19 +390,19 @@ def deleteFrigo(conn, progr):
     '''Rimuove una frigo (e i suoi spawns) e ricostruisce la stats cache da zero,
     cosi' mon_first_win/player_cesso_stats/player_weekly_stats tornano coerenti
     senza dover invertire a mano gli incrementi fatti da updateStatsCacheForFrigo.'''
-    conn.execute("DELETE FROM spawns WHERE frigo=?", (progr,))
-    conn.execute("DELETE FROM frigos WHERE progr=?", (progr,))
+    conn.execute("DELETE FROM main.spawns WHERE frigo=?", (progr,))
+    conn.execute("DELETE FROM main.frigos WHERE progr=?", (progr,))
     conn.commit()
     rebuildStatsCache(conn)
 
 
 def insertNewFrigo(conn, progr, week, data, p1, p2, p3, p4, w, pw, sd_link, turns=None,
                     start_time=None, end_time=None, duration=None):
-    conn.execute("INSERT INTO frigos (progr, week,data,player1,player2,player3,player4,winner,pokewinner,replay_link,turns,"
-                 "start_time,end_time,duration) "
-                 "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    conn.execute("INSERT INTO main.frigos (progr, week,data,player1,player2,player3,player4,winner,pokewinner,replay_link,turns,"
+                 "start_time,end_time,duration,format) "
+                 "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                  (progr, week, data, p1, p2, p3, p4,
-                  w, pw, sd_link, turns, start_time, end_time, duration))
+                  w, pw, sd_link, turns, start_time, end_time, duration, formatOfLink(sd_link)))
     conn.commit()
 
 
@@ -359,7 +431,7 @@ def insertSpawns(conn, f_nr, spawns):
     Each entry is (player, mon, winconato[, is_shiny]).
     """
     conn.executemany(
-        "INSERT INTO spawns (frigo, player, spawn, winconato, is_shiny) VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO main.spawns (frigo, player, spawn, winconato, is_shiny) VALUES (?, ?, ?, ?, ?)",
         ((f_nr, player, spawn, int(winconato), int(is_shiny))
          for player, spawn, winconato, is_shiny in _normalizeSpawnRows(spawns)),
     )
@@ -377,13 +449,13 @@ def _normalizeSpawnRows(spawns):
 
 
 def insertSpawn(conn, f_nr, player, spawn, winconato=False, is_shiny=False):
-    conn.execute("INSERT INTO spawns (frigo,player,spawn,winconato,is_shiny) VALUES (?,?,?,?,?)",
+    conn.execute("INSERT INTO main.spawns (frigo,player,spawn,winconato,is_shiny) VALUES (?,?,?,?,?)",
                  (f_nr, player, spawn, int(winconato), int(is_shiny)))
     conn.commit()
 
 
 def setWinconato(conn, f_nr, player, spawn):
-    cur = conn.execute("UPDATE spawns SET winconato=1 WHERE frigo=? AND player=? AND spawn=?",
+    cur = conn.execute("UPDATE main.spawns SET winconato=1 WHERE frigo=? AND player=? AND spawn=?",
                         (f_nr, player, spawn))
     conn.commit()
     return cur.rowcount
@@ -410,26 +482,26 @@ def getSpawnsForFrigoPlayer(conn, frigo, player):
 
 
 def deleteSpawn(conn, frigo, player, spawn):
-    cur = conn.execute("DELETE FROM spawns WHERE frigo=? AND player=? AND spawn=?",
+    cur = conn.execute("DELETE FROM main.spawns WHERE frigo=? AND player=? AND spawn=?",
                         (frigo, player, spawn))
     conn.commit()
     return cur.rowcount
 
 
 def updatePokewinner(conn, frigo, new_pokewinner):
-    cur = conn.execute("UPDATE frigos SET pokewinner=? WHERE progr=?", (new_pokewinner, frigo))
+    cur = conn.execute("UPDATE main.frigos SET pokewinner=? WHERE progr=?", (new_pokewinner, frigo))
     conn.commit()
     return cur.rowcount
 
 
 def setTurns(conn, progr, turns):
-    cur = conn.execute("UPDATE frigos SET turns=? WHERE progr=?", (turns, progr))
+    cur = conn.execute("UPDATE main.frigos SET turns=? WHERE progr=?", (turns, progr))
     conn.commit()
     return cur.rowcount
 
 
 def setTimestamps(conn, progr, start_time, end_time, duration):
-    cur = conn.execute("UPDATE frigos SET start_time=?, end_time=?, duration=? WHERE progr=?",
+    cur = conn.execute("UPDATE main.frigos SET start_time=?, end_time=?, duration=? WHERE progr=?",
                         (start_time, end_time, duration, progr))
     conn.commit()
     return cur.rowcount
@@ -515,7 +587,13 @@ def getFrigosToBackfillWinconato(conn, frigo_nrs=None):
 
 def isSDReplayAlreadyLoaded(conn, sd_link):
     cur = conn.cursor()
-    cur.execute("SELECT * FROM frigos WHERE replay_link=?", (sd_link,))
+    if formatOfLink(sd_link) == 'champ':
+        # lo stesso replay puo' arrivare con host diversi: conta solo l'id
+        replay_id = sd_link.rsplit('/', 1)[-1]
+        cur.execute("SELECT * FROM main.frigos WHERE format='champ' AND replay_link LIKE ?",
+                    ('%/' + replay_id,))
+    else:
+        cur.execute("SELECT * FROM main.frigos WHERE replay_link=?", (sd_link,))
     result = cur.fetchone()
     exists = False
     if result:
@@ -594,21 +672,47 @@ def getPlayerFromSDName(conn, sd_name=""):
 
 
 def getNumberOfFrigos(conn, from_reg=False):
-    if from_reg:
-        cur = conn.cursor()
-        cur.execute("SELECT COUNT(*) FROM frigos WHERE player1 is not null")
-        result = cur.fetchone()
-        if result[0]:
-            return result[0]
-        else:
-            return 0
+    '''Quante frigo ci sono (nel formato selezionato).'''
     cur = conn.cursor()
-    cur.execute("SELECT max(progr) FROM frigos")
-    result = cur.fetchone()
-    if result[0]:
-        return result[0]
-    else:
-        return 0
+    where = 'WHERE player1 is not null' if from_reg else ''
+    cur.execute("SELECT COUNT(*) FROM frigos {}".format(where))
+    return cur.fetchone()[0]
+
+
+def getLastFrigoNumber(conn):
+    '''Numero dell'ultima frigo in assoluto: la numerazione e' unica tra i formati.'''
+    return conn.execute("SELECT max(progr) FROM main.frigos").fetchone()[0] or 0
+
+
+def getNumberOfFrigosAfter(conn, progr):
+    return conn.execute("SELECT COUNT(*) FROM frigos WHERE progr>?", (progr,)).fetchone()[0]
+
+
+def getRandomFrigoNumber(conn):
+    row = conn.execute("SELECT progr FROM frigos ORDER BY RANDOM() LIMIT 1").fetchone()
+    return row[0] if row else None
+
+
+def getLatestFrigoNumber(conn):
+    return conn.execute("SELECT max(progr) FROM frigos").fetchone()[0]
+
+
+def getWeekFormat(conn, week):
+    '''Formato delle frigo della settimana: 'sv', 'champ', o 'all' se misto o vuota.'''
+    formats = [r[0] for r in conn.execute("SELECT DISTINCT format FROM main.frigos WHERE week=?", (week,))]
+    return formats[0] if len(formats) == 1 else 'all'
+
+
+def getNumberOfFrigosAllFormatsAtWeek(conn, week):
+    return conn.execute("SELECT COUNT(*) FROM main.frigos WHERE week=?", (week,)).fetchone()[0]
+
+
+def getWeeksWithFormat(conn, fmt):
+    return {r[0] for r in conn.execute("SELECT DISTINCT week FROM main.frigos WHERE format=?", (fmt,))}
+
+
+def getSeasonFormat(conn, stagione):
+    return conn.execute("SELECT format FROM stagioni WHERE stagione=?", (stagione,)).fetchone()[0]
 
 
 def getActualWeek(conn):
@@ -984,9 +1088,9 @@ def getLastPartecipiedFrigo(conn, player):
 
 def getNumberPartecipiedSinceLastWin(conn, player):
     cur = conn.cursor()
-    query = '''select count(*) from frigos where (player1=? or player2=? or player3 = ? or player4 = ?) and progr >(
+    query = '''select count(*) from frigos where (player1=? or player2=? or player3 = ? or player4 = ?) and progr >coalesce((
             select max(progr) 
-                from frigos where winner=?)'''
+                from frigos where winner=?), 0)'''
 
     result = cur.execute(query, (player, player, player, player, player))
 
@@ -1223,9 +1327,9 @@ def reopenLastSeason(conn, expected_season=None):
     return stagione
 
 
-def newSeason(conn, stagione, from_frigo, startdate, enddate):
-    conn.execute("INSERT INTO stagioni (stagione, from_frigo, startdate, enddate) VALUES (?, ?, ?, ?)",
-                 (stagione, from_frigo, startdate, enddate))
+def newSeason(conn, stagione, from_frigo, startdate, enddate, fmt='champ'):
+    conn.execute("INSERT INTO stagioni (stagione, from_frigo, startdate, enddate, format) VALUES (?, ?, ?, ?, ?)",
+                 (stagione, from_frigo, startdate, enddate, fmt))
     conn.commit()
 
 
@@ -1246,12 +1350,13 @@ def getSeasonWinCount(conn, player):
     return result[0] if result[0] else 0
 
 
-def getCaliffi(conn):
+def getCaliffi(conn, weeks=None):
+    '''Albo dei califfi, eventualmente limitato alle settimane `weeks`.'''
     califfi = {}
-    query = '''select califfo from califfato'''
+    query = '''select califfo, week from califfato'''
     cur = conn.cursor()
     cur.execute(query)
-    result = cur.fetchall()
+    result = [r for r in cur.fetchall() if weeks is None or r[1] in weeks]
     for res in result:
         if '-' in res[0]:
             cals = res[0].split('-')
@@ -1467,6 +1572,13 @@ def getNonVincenti(conn):
     return spwaws
 
 
+def countPokewinners(conn):
+    '''Quanti animali diversi hanno vinto almeno una frigo.'''
+    cur = conn.cursor()
+    cur.execute('select count(distinct pokewinner) from frigos')
+    return cur.fetchone()[0]
+
+
 def getPokemonWinsPerSpawns(conn):
     query = '''select * from (
 select t1.animale as animale,spawns,wins,wins*10000/spawns as wr from (
@@ -1526,7 +1638,7 @@ def getWeekInfo(conn,week):
 
 
 def getSinceHowManyFrigosSpawn(conn, pokemon):
-    query = '''select (select max(progr) from frigos)-(select max(frigo)from spawns
+    query = '''select count(*) from frigos where progr>(select max(frigo) from spawns
         where spawn=?)'''
 
 
@@ -1743,9 +1855,9 @@ def getMonsMissingTheLongest(conn, limit=10, player=None):
     cur = conn.cursor()
     # Esclusi gli animali assenti da troppo tempo in generale (vedi DESAPARECIDOS_MAX_GLOBAL_SINCE)
     global_filter = '''spawn in (select spawn from spawns group by spawn
-            having (select max(progr) from frigos) - max(frigo) <= :max_global)'''
+            having (select count(*) from frigos where progr > max(frigo)) <= :max_global)'''
     if player is None:
-        query = '''select spawn, (select max(progr) from frigos) - max(frigo) as since
+        query = '''select spawn, (select count(*) from frigos where progr > max(frigo)) as since
             from spawns
             where {}
             group by spawn
