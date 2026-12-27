@@ -272,7 +272,7 @@ def parse_battle_log(log):
 
 def get_replay_log(replay_link):
     """Download the replay JSON and return its structured ordered actions."""
-    response = requests.get(replay_link.rstrip('/') + '.json', timeout=replay_reader.REPLAY_TIMEOUT_SECONDS)
+    response = requests.get(replay_link.split('#', 1)[0].rstrip('/') + '.json', timeout=replay_reader.REPLAY_TIMEOUT_SECONDS)
     response.raise_for_status()
     data = response.json()
     if 'log' not in data:

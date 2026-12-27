@@ -50,6 +50,10 @@ Layered, single-purpose modules with no classes — everything is free functions
 
 Note: `db.py` also has `getRatingPlayer`/`setRatingPlayer` (Glicko) and `getTrueskillRatingPlayer`/`setTrueskillRatingPlayer` referencing `glicko`/`trueskill` tables that do not exist in the current `frigo.db` — those functions are currently unreachable/dead against the live schema.
 
+## Formats (eras)
+
+`frigos.format` is `sv` or `champ` (`stagioni.format` too); frigo numbering is shared. `db.openDbConn(path, fmt)` with `fmt` in `sv`/`champ`/`all` creates TEMP views shadowing `frigos`, `spawns`, `player_*_stats` and the stats caches, so queries are written once and see only that format. Consequences: **writes must target `main.<table>`**, "how many frigos" is `getNumberOfFrigos` (a count) while "the last frigo number" is `getLastFrigoNumber`, and stats caches are stored per `scope` (`sv`, `champ`, `all`). Commands accept a trailing `, sv|champ|champions|all` (`bot.split_format`); default is `champ`, except `/global` (`all`), numbered `/frigo` (`all`), `/siso` (the season's format), `/califfi`, `/sisos` and `/closeweek`. Champions replays are fetched from `CHAMP_REPLAY_FETCH_URL` (default `localhost:8000`) by id, whatever host was in the link. The Champions server can reuse ids, so a Champions replay is a duplicate only if both id and `start_time` match; a reused id is stored as `<link>#<start_time>`.
+
 ## Conventions to preserve when extending
 
 - Bot-facing strings are Italian, informal, and often insulting/joking in tone — match the existing voice in `joks.py` and the message-building code in `worker.py` rather than writing neutral English strings.
