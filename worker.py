@@ -79,8 +79,29 @@ def insertResult(db_path, sd_link, parsed=None):
         return None, None, None, None
 
     # tutte le statistiche della frigo sono relative al suo formato
-    c = db.openDbConn(db_path, db.formatOfLink(sd_link))
-    if db.isSDReplayAlreadyLoaded(c, sd_link):
+    fmt = db.formatOfLink(sd_link)
+    c = db.openDbConn(db_path, fmt)
+    # il server Champions puo' riusare gli id: per champ lo stesso id e' un
+    # duplicato solo se coincide anche l'inizio della partita, quindi il replay
+    # va letto prima del controllo
+    if fmt == 'champ':
+        if parsed is None:
+            parsed = replay_reader.elab_sd_replay(sd_link)
+        start_time = parsed[4]
+        previous_start_times = db.getChampStartTimes(c, sd_link)
+        # senza uno dei due orari non si puo' distinguere: vale il solo id
+        already_loaded = bool(previous_start_times) and (
+            start_time is None
+            or None in previous_start_times
+            or start_time in previous_start_times
+        )
+        if previous_start_times and not already_loaded:
+            # id riusato: il suffisso rende unico il link salvato senza
+            # cambiare l'indirizzo del replay
+            sd_link = '{}#{}'.format(sd_link.split('#', 1)[0], start_time)
+    else:
+        already_loaded = db.isSDReplayAlreadyLoaded(c, sd_link)
+    if already_loaded:
         c.close()
         return "Replay già caricato", None, None, None
 

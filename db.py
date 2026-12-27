@@ -587,19 +587,24 @@ def getFrigosToBackfillWinconato(conn, frigo_nrs=None):
 
 def isSDReplayAlreadyLoaded(conn, sd_link):
     cur = conn.cursor()
-    if formatOfLink(sd_link) == 'champ':
-        # lo stesso replay puo' arrivare con host diversi: conta solo l'id
-        replay_id = sd_link.rsplit('/', 1)[-1]
-        cur.execute("SELECT * FROM main.frigos WHERE format='champ' AND replay_link LIKE ?",
-                    ('%/' + replay_id,))
-    else:
-        cur.execute("SELECT * FROM main.frigos WHERE replay_link=?", (sd_link,))
-    result = cur.fetchone()
-    exists = False
-    if result:
-        exists = True
+    cur.execute("SELECT 1 FROM main.frigos WHERE replay_link=?", (sd_link,))
+    exists = cur.fetchone() is not None
     cur.close()
     return exists
+
+
+def getChampStartTimes(conn, sd_link):
+    '''start_time delle frigo Champions gia\' salvate con lo stesso id replay di
+    sd_link (lista vuota se l'id e' nuovo). L'host non conta, e nemmeno
+    l'eventuale "#<start_time>" aggiunto ai link con id riusato.'''
+    replay_id = sd_link.split('#', 1)[0].rsplit('/', 1)[-1]
+    cur = conn.cursor()
+    cur.execute("SELECT start_time FROM main.frigos WHERE format='champ' "
+                "AND (replay_link LIKE ? OR replay_link LIKE ?)",
+                ('%/' + replay_id, '%/' + replay_id + '#%'))
+    start_times = [row[0] for row in cur.fetchall()]
+    cur.close()
+    return start_times
 
 
 def getWinconsForFrigo(conn, frigo_nr):
