@@ -44,6 +44,8 @@ async def handler(scope, receive, send):
         try:
             payload = json.loads(body)
             update = Update.de_json(payload, application.bot)
+            # no-op after the first call; required before process_update
+            await application.initialize()
             await application.process_update(update)
             status, response_body = 200, b'OK'
             response_headers = []

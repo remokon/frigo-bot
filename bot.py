@@ -1069,9 +1069,8 @@ async def losestreaks_command(update: Update, context: ContextTypes.DEFAULT_TYPE
     return
 
 
-def start_bot(token, db_path):
-    application = Application.builder().token(token).build()
-
+def register_handlers(application, db_path):
+    """Attach command/message handlers to an existing Telegram application."""
     m = MessageHandler(filters.Regex("(?=.*replay)(?=.*pokemonshowdown)(?=.*freeforallrandombattle)")
                        | filters.Regex(r"replays/gen9championsfreeforallrandombattle-\d"),
                        partial(handle_message, path=db_path))
@@ -1214,6 +1213,11 @@ def start_bot(token, db_path):
     application.add_handler(c_forma)
     application.add_handler(c_winstreaks)
     application.add_handler(c_losestreaks)
+
+
+def start_bot(token, db_path):
+    application = Application.builder().token(token).build()
+    register_handlers(application, db_path)
     # Run the bot until the user presses Ctrl-C
     application.run_polling(allowed_updates=Update.ALL_TYPES)
 

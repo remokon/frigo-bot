@@ -9,13 +9,9 @@ frigo.db-wal
 frigo.db-shm
 frigo.db.bak*
 backfill_*
-<<<<<<< Updated upstream
-*.pngwrapped_passwords.json
-wrapped.html
-resources/tg_pics/
-=======
 *.png
+wrapped_passwords.json
+wrapped.html
 .vercel
 resources/
 check_vercel_bot.py
->>>>>>> Stashed changes
